@@ -954,22 +954,34 @@ audio, video {
     --epub-base: 16px;
     font-family: 'Georgia', serif;
     background: rgba(255, 255, 255, 0.1);
-    padding: 20px;
+    padding: 8px;
+    box-sizing: border-box;
     border-radius: 15px;
     border: 1px solid rgba(255, 255, 255, 0.2);
     height: 100%;
-    overflow: visible;
+    overflow: hidden;
     display: flex;
     flex-direction: column;
     position: relative;
 }
 
+/* The title block is a slim strip so the pages get the height; the toolbar floats over the bottom */
+.epub-header {
+    padding: 6px 12px !important;
+    margin-bottom: 8px !important;
+    gap: 12px !important;
+    align-items: center !important;
+}
+.epub-header h3 { margin: 0 !important; font-size: 1.05rem !important; }
+.epub-header p { margin: 2px 0 0 !important; font-size: 0.85rem !important; }
+.epub-header p:nth-of-type(2) { display: none; }
+.epub-header img { max-width: 36px !important; max-height: 48px !important; }
+
 .epub-content-container {
     flex: 1;
     display: flex;
-    gap: 20px;
-    min-height: 400px;
-    max-height: 60vh;
+    gap: 8px;
+    min-height: 0;
 }
 
 .epub-page {
