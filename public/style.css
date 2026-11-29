@@ -950,7 +950,109 @@ audio, video {
 
 /* E-book styling */
 .epub-container {
+    --epub-zoom: 1;
+    --epub-base: 16px;
     font-family: 'Georgia', serif;
+    background: rgba(255, 255, 255, 0.1);
+    padding: 20px;
+    border-radius: 15px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    height: 100%;
+    overflow: visible;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+}
+
+.epub-content-container {
+    flex: 1;
+    display: flex;
+    gap: 20px;
+    min-height: 400px;
+    max-height: 60vh;
+}
+
+.epub-page {
+    flex: 1;
+    overflow-y: auto;
+    background: rgba(255, 255, 255, 0.05);
+    border-radius: 10px;
+    padding: 30px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    font-family: 'Georgia', 'Times New Roman', serif;
+    font-size: calc(var(--epub-base) * var(--epub-zoom));
+    line-height: 1.8;
+    color: #ffffff;
+    box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.2);
+    scrollbar-width: thin;
+    scrollbar-color: #4ecdc4 transparent;
+}
+
+.epub-page::-webkit-scrollbar { width: 8px; }
+.epub-page::-webkit-scrollbar-track { background: rgba(255, 255, 255, 0.1); border-radius: 10px; }
+.epub-page::-webkit-scrollbar-thumb { background: #4ecdc4; border-radius: 10px; }
+.epub-page::-webkit-scrollbar-thumb:hover { background: #45b7aa; }
+
+.epub-controls {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding: 10px;
+    background: rgba(0, 0, 0, 0.6);
+    backdrop-filter: blur(10px);
+    border-top: 1px solid rgba(255, 255, 255, 0.2);
+    flex-wrap: wrap;
+    gap: 10px;
+    z-index: 10;
+    opacity: 0;
+    transition: opacity 0.3s ease-in-out;
+    color: white;
+}
+
+.epub-controls select { flex: 1; max-width: 300px; }
+.epub-controls input[type="number"] { width: 80px; }
+#epub-fullscreen { background: #4CAF50; border: none; }
+
+/* Fades in on hover with a mouse; on touch the toolbar is toggled with a tap (.visible) */
+.epub-controls.visible { opacity: 1; }
+@media (hover: hover) {
+    .epub-container:hover .epub-controls { opacity: 1; }
+}
+
+.epub-fullscreen-overlay {
+    position: fixed;
+    inset: 0;
+    background: #1a1a1a;
+    z-index: 10000;
+    display: flex;
+    flex-direction: column;
+}
+
+.epub-fullscreen-overlay .epub-container {
+    --epub-base: 18px;
+    width: 100%;
+    height: 100%;
+    background: #1a1a1a;
+    box-sizing: border-box;
+}
+
+.epub-fullscreen-overlay .epub-content-container {
+    min-height: 0;
+    max-height: none;
+}
+
+.epub-fullscreen-overlay .epub-controls {
+    position: static;
+    opacity: 1;
+    order: -1;
+    margin-bottom: 20px;
+    padding: 15px 20px;
+    background: rgba(0, 0, 0, 0.8);
+    border-radius: 10px;
 }
 
 /* Notebook styling */

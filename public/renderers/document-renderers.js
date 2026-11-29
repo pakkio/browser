@@ -1,4 +1,23 @@
 // EpubRenderer for EPUB books
+const EPUB_ZOOM_MIN = 0.7;
+const EPUB_ZOOM_MAX = 2.0;
+const EPUB_ZOOM_STEP = 0.1;
+const EPUB_ZOOM_KEY = 'epub-zoom';
+const EPUB_POSITION_KEY = 'epub-pos:';
+const EPUB_SWIPE_MIN_PX = 50;
+
+function epubEscape(text) {
+    return String(text ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function epubStorageGet(key) {
+    try { return localStorage.getItem(key); } catch (e) { return null; }
+}
+
+function epubStorageSet(key, value) {
+    try { localStorage.setItem(key, value); } catch (e) { /* storage unavailable */ }
+}
+
 class EpubRenderer {
     constructor() {
         this.handleKeyDown = null;
@@ -10,6 +29,16 @@ class EpubRenderer {
         this.isFullscreen = false;
         this.originalParent = null;
         this.fullscreenContainer = null;
+        this.container = null;
+        this.zoom = 1;
+        this.filePath = '';
+        this.fileName = '';
+        this.touchHandlers = null;
+        this.touchTarget = null;
+        this.scrollTarget = null;
+        this.onScroll = null;
+        this.saveTimer = null;
+        this.pendingPosition = null;
         window.logger.info(`[EPUB Debug] Creating EpubRenderer instance: ${this.instanceId}`);
     }
 
@@ -18,34 +47,88 @@ class EpubRenderer {
             document.removeEventListener('keydown', this.handleKeyDown);
             this.handleKeyDown = null;
         }
+        if (this.touchTarget && this.touchHandlers) {
+            this.touchTarget.removeEventListener('touchstart', this.touchHandlers.start);
+            this.touchTarget.removeEventListener('touchend', this.touchHandlers.end);
+        }
+        this.touchTarget = null;
+        this.touchHandlers = null;
+        if (this.scrollTarget && this.onScroll) {
+            this.scrollTarget.removeEventListener('scroll', this.onScroll);
+        }
+        this.scrollTarget = null;
+        this.onScroll = null;
+        this.flushPosition();
+        if (this.isFullscreen) {
+            this.exitFullscreen();
+        }
+        this.container = null;
     }
 
-    async render(filePath, fileName, contentCode, contentOther) {
+    loadZoom() {
+        const stored = parseFloat(epubStorageGet(EPUB_ZOOM_KEY));
+        return Number.isFinite(stored) ? Math.min(EPUB_ZOOM_MAX, Math.max(EPUB_ZOOM_MIN, stored)) : 1;
+    }
+
+    setZoom(zoom) {
+        this.zoom = Math.min(EPUB_ZOOM_MAX, Math.max(EPUB_ZOOM_MIN, Math.round(zoom * 10) / 10));
+        epubStorageSet(EPUB_ZOOM_KEY, String(this.zoom));
+        if (this.container) {
+            this.container.style.setProperty('--epub-zoom', this.zoom);
+            const level = this.container.querySelector('#epub-zoom-level');
+            if (level) level.textContent = `${Math.round(this.zoom * 100)}%`;
+        }
+    }
+
+    loadPosition() {
+        try {
+            const saved = JSON.parse(epubStorageGet(EPUB_POSITION_KEY + this.filePath));
+            if (saved && Number.isInteger(saved.chapter)) return saved;
+        } catch (e) { /* no saved position */ }
+        return null;
+    }
+
+    // Debounced: scrolling fires continuously, so only the last position within 300 ms is written.
+    savePosition() {
+        if (!this.filePath) return;
+        const area = this.container && this.container.querySelector('#epub-content');
+        this.pendingPosition = { chapter: this.currentChapter, scroll: area ? area.scrollTop : 0 };
+        clearTimeout(this.saveTimer);
+        this.saveTimer = setTimeout(() => this.flushPosition(), 300);
+    }
+
+    flushPosition() {
+        clearTimeout(this.saveTimer);
+        this.saveTimer = null;
+        if (this.pendingPosition && this.filePath) {
+            epubStorageSet(EPUB_POSITION_KEY + this.filePath, JSON.stringify(this.pendingPosition));
+        }
+        this.pendingPosition = null;
+    }
+
+    async render(filePath, fileName, contentCode, contentOther, options = {}) {
         window.logger.info(`[EPUB Debug] Render called on instance ${this.instanceId} for file: ${fileName}`);
         this.cleanup();
-        
+        this.filePath = filePath;
+        this.fileName = fileName;
+        this.zoom = this.loadZoom();
+
         // Show prominent loading popup
         if (window.debugConsole) {
             window.debugConsole.showProgress('Loading EPUB document...', 10);
         }
-        
+
         // Clear the content area completely first
         contentOther.innerHTML = '';
         contentOther.style.display = 'none';
-        
+
         try {
             window.logger.info(`[EPUB Debug] Fetching: /epub-preview?path=${encodeURIComponent(filePath)}`);
             const response = await window.authManager.authenticatedFetch(`/epub-preview?path=${encodeURIComponent(filePath)}`);
             window.logger.info(`[EPUB Debug] Response status: ${response.status}`);
-            window.logger.info(`[EPUB Debug] Response headers:`, response.headers);
-            
-            // Check if response is actually JSON
-            const contentType = response.headers.get('content-type');
-            window.logger.info(`[EPUB Debug] Content-Type: ${contentType}`);
-            
+
             const responseText = await response.text();
-            window.logger.info(`[EPUB Debug] Raw response:`, responseText.substring(0, 500));
-            
+
             let epubData;
             try {
                 epubData = JSON.parse(responseText);
@@ -54,25 +137,16 @@ class EpubRenderer {
                 window.logger.error(`[EPUB Debug] Response was not JSON:`, responseText);
                 throw new Error(`Server returned non-JSON response: ${responseText.substring(0, 100)}`);
             }
-            
+
             if (!response.ok) {
                 throw new Error(epubData.error || 'Failed to load EPUB');
             }
-            
+
             const epubContainer = document.createElement('div');
             epubContainer.className = 'epub-container';
-            epubContainer.style.cssText = `
-                background: rgba(255, 255, 255, 0.1);
-                padding: 20px;
-                border-radius: 15px;
-                border: 1px solid rgba(255, 255, 255, 0.2);
-                height: 100%;
-                overflow: visible;
-                display: flex;
-                flex-direction: column;
-                position: relative;
-            `;
-            
+            epubContainer.style.setProperty('--epub-zoom', this.zoom);
+            this.container = epubContainer;
+
             const header = document.createElement('div');
             header.className = 'epub-header';
             header.style.cssText = `
@@ -85,62 +159,44 @@ class EpubRenderer {
                 gap: 20px;
                 align-items: flex-start;
             `;
-            
+
             let headerContent = `
                 <div style="flex: 1;">
                     <h3 style="color: #4ecdc4; margin: 0 0 10px 0; font-size: 1.4rem; font-weight: bold;">
-                        ${epubData.metadata.title || fileName}
+                        ${epubEscape(epubData.metadata.title || fileName)}
                     </h3>
-                    ${epubData.metadata.creator ? `<p style="color: #ffffff; margin: 8px 0; font-size: 1rem; font-weight: 500;">Author: ${epubData.metadata.creator}</p>` : ''}
-                    ${epubData.metadata.description ? `<p style="color: rgba(255,255,255,0.9); margin: 8px 0; font-size: 0.9rem; font-style: italic; line-height: 1.4;">${epubData.metadata.description}</p>` : ''}
+                    ${epubData.metadata.creator ? `<p style="color: #ffffff; margin: 8px 0; font-size: 1rem; font-weight: 500;">Author: ${epubEscape(epubData.metadata.creator)}</p>` : ''}
+                    ${epubData.metadata.description ? `<p style="color: rgba(255,255,255,0.9); margin: 8px 0; font-size: 0.9rem; font-style: italic; line-height: 1.4;">${epubEscape(epubData.metadata.description)}</p>` : ''}
                 </div>
             `;
-            
+
             if (epubData.coverImage) {
                 headerContent += `
                     <div style="flex-shrink: 0;">
-                        <img src="/epub-cover?path=${encodeURIComponent(filePath)}&cover=${encodeURIComponent(epubData.coverImage)}" 
-                             alt="Book cover" 
-                             style="max-width: 120px; max-height: 160px; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.3);" 
+                        <img src="/epub-cover?path=${encodeURIComponent(filePath)}&cover=${encodeURIComponent(epubData.coverImage)}"
+                             alt="Book cover"
+                             style="max-width: 120px; max-height: 160px; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.3);"
                              onerror="this.parentNode.innerHTML='<div style=&quot;width: 120px; height: 160px; background: rgba(78, 205, 196, 0.1); border: 2px dashed #4ecdc4; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: #4ecdc4; font-size: 0.8rem; text-align: center; padding: 10px;&quot;>Cover image<br>not found</div>'">
                     </div>
                 `;
             }
-            
+
             header.innerHTML = headerContent;
-            
+
             const controls = document.createElement('div');
             controls.className = 'epub-controls';
-            controls.style.cssText = `
-                position: absolute;
-                bottom: 0;
-                left: 0;
-                right: 0;
-                display: flex;
-                justify-content: center;
-                align-items: center;
-                padding: 10px;
-                background: rgba(0, 0, 0, 0.6);
-                backdrop-filter: blur(10px);
-                border-top: 1px solid rgba(255, 255, 255, 0.2);
-                flex-wrap: wrap;
-                gap: 10px;
-                z-index: 10;
-                opacity: 0;
-                transition: opacity 0.3s ease-in-out;
-            `;
-            epubContainer.addEventListener('mouseenter', () => controls.style.opacity = '1');
-            epubContainer.addEventListener('mouseleave', () => controls.style.opacity = '0');
-            
             controls.innerHTML = `
                 <button id="epub-prev">‹ Previous</button>
-                <select id="epub-chapter-select" style="flex: 1; max-width: 300px;"></select>
+                <select id="epub-chapter-select"></select>
                 <button id="epub-next">Next ›</button>
-                <button id="epub-double-page-toggle" style="margin-left: 10px;" title="Toggle Double Chapter View">📖</button>
-                <button id="epub-cover-mode-toggle" style="margin-left: 10px;" title="Treat first chapter as cover for proper book layout">📚</button>
-                <button id="epub-fullscreen" style="margin-left: 10px; background: #4CAF50; color: white; border: none; padding: 5px 10px; border-radius: 4px; cursor: pointer;" title="Toggle Fullscreen (F key)">📺 Fullscreen</button>
-                <span id="epub-page-info" style="margin: 0 10px; color: white;"></span>
-                <input type="number" id="epub-page-jump" placeholder="Chapter" style="width: 80px;">
+                <button id="epub-zoom-out" title="Smaller text (-)">A-</button>
+                <span id="epub-zoom-level"></span>
+                <button id="epub-zoom-in" title="Larger text (+)">A+</button>
+                <button id="epub-double-page-toggle" title="Toggle Double Chapter View (D)">📖</button>
+                <button id="epub-cover-mode-toggle" title="Treat first chapter as cover for proper book layout (V)">📚</button>
+                <button id="epub-fullscreen" title="Toggle Fullscreen (F key)">📺 Fullscreen</button>
+                <span id="epub-page-info"></span>
+                <input type="number" id="epub-page-jump" placeholder="Chapter">
                 <button id="epub-jump-btn">Go</button>
             `;
 
@@ -151,83 +207,27 @@ class EpubRenderer {
                 option.textContent = chapter.title || `Chapter ${index + 1}`;
                 chapterSelect.appendChild(option);
             });
-            
+
             // Create content area
             const contentContainer = document.createElement('div');
             contentContainer.className = 'epub-content-container';
-            contentContainer.style.cssText = `
-                flex: 1;
-                display: flex;
-                gap: 20px;
-                min-height: 400px;
-                max-height: 60vh;
-            `;
-            
+
             const contentArea = document.createElement('div');
             contentArea.id = 'epub-content';
-            contentArea.style.cssText = `
-                flex: 1;
-                overflow-y: auto;
-                background: rgba(255, 255, 255, 0.05);
-                border-radius: 10px;
-                padding: 30px;
-                border: 1px solid rgba(255, 255, 255, 0.1);
-                font-family: 'Georgia', 'Times New Roman', serif;
-                font-size: 16px;
-                line-height: 1.8;
-                color: #ffffff;
-                box-shadow: inset 0 2px 8px rgba(0,0,0,0.2);
-                scrollbar-width: thin;
-                scrollbar-color: #4ecdc4 transparent;
-            `;
-            
+            contentArea.className = 'epub-page';
+
             const contentArea2 = document.createElement('div');
             contentArea2.id = 'epub-content-2';
-            contentArea2.style.cssText = `
-                flex: 1;
-                overflow-y: auto;
-                background: rgba(255, 255, 255, 0.05);
-                border-radius: 10px;
-                padding: 30px;
-                border: 1px solid rgba(255, 255, 255, 0.1);
-                font-family: 'Georgia', 'Times New Roman', serif;
-                font-size: 16px;
-                line-height: 1.8;
-                color: #ffffff;
-                box-shadow: inset 0 2px 8px rgba(0,0,0,0.2);
-                scrollbar-width: thin;
-                scrollbar-color: #4ecdc4 transparent;
-                display: block;
-            `;
-            
+            contentArea2.className = 'epub-page';
+
             contentContainer.appendChild(contentArea);
             contentContainer.appendChild(contentArea2);
-            
-            // Add custom scrollbar styles
-            const style = document.createElement('style');
-            style.textContent = `
-                #epub-content::-webkit-scrollbar {
-                    width: 8px;
-                }
-                #epub-content::-webkit-scrollbar-track {
-                    background: rgba(255, 255, 255, 0.1);
-                    border-radius: 10px;
-                }
-                #epub-content::-webkit-scrollbar-thumb {
-                    background: #4ecdc4;
-                    border-radius: 10px;
-                }
-                #epub-content::-webkit-scrollbar-thumb:hover {
-                    background: #45b7aa;
-                }
-            `;
-            document.head.appendChild(style);
-            
+
             // Assemble the container
             epubContainer.appendChild(header);
             epubContainer.appendChild(contentContainer);
             epubContainer.appendChild(controls);
-            
+
             const prevBtn = controls.querySelector('#epub-prev');
             const nextBtn = controls.querySelector('#epub-next');
             const pageInfo = controls.querySelector('#epub-page-info');
@@ -236,12 +236,15 @@ class EpubRenderer {
             const doublePageToggle = controls.querySelector('#epub-double-page-toggle');
             const coverModeToggle = controls.querySelector('#epub-cover-mode-toggle');
             const fullscreenBtn = controls.querySelector('#epub-fullscreen');
+            const zoomOutBtn = controls.querySelector('#epub-zoom-out');
+            const zoomInBtn = controls.querySelector('#epub-zoom-in');
 
             // Set initial button states to reflect default enabled modes
             doublePageToggle.textContent = this.doublePageMode ? '📖 Double Page ON' : '📄 Single Page';
             doublePageToggle.style.background = this.doublePageMode ? '#4CAF50' : '#FF9800';
             coverModeToggle.innerHTML = '📚 Cover Mode ON';
             coverModeToggle.style.background = '#4CAF50';
+            this.setZoom(this.zoom);
 
             this.currentChapter = 0;
             this.totalChapters = epubData.chapters.length;
@@ -250,7 +253,7 @@ class EpubRenderer {
                 this.coverMode = !this.coverMode;
                 coverModeToggle.innerHTML = this.coverMode ? '📚 Cover Mode ON' : '📚 Cover Mode';
                 coverModeToggle.style.background = this.coverMode ? '#4CAF50' : '#9C27B0';
-                
+
                 // Simply refresh the current view - no complex logic needed
                 showChapter(this.currentChapter);
             };
@@ -259,13 +262,7 @@ class EpubRenderer {
                 this.doublePageMode = !this.doublePageMode;
                 doublePageToggle.textContent = this.doublePageMode ? '📖 Double Page ON' : '📄 Single Page';
                 doublePageToggle.style.background = this.doublePageMode ? '#4CAF50' : '#FF9800';
-                
-                if (this.doublePageMode) {
-                    contentArea2.style.display = 'block';
-                } else {
-                    contentArea2.style.display = 'none';
-                }
-                
+                contentArea2.style.display = this.doublePageMode ? 'block' : 'none';
                 showChapter(this.currentChapter);
             };
 
@@ -299,7 +296,8 @@ class EpubRenderer {
                     if (el.tagName === 'P') {
                         el.style.marginBottom = '16px';
                         el.style.textAlign = 'justify';
-                        el.style.fontSize = '16px';
+                        // em, not px, so the zoom set on the page container scales the text
+                        el.style.fontSize = '1em';
                         el.style.lineHeight = '1.8';
                         el.style.color = 'rgba(255,255,255,0.95)';
                     }
@@ -310,7 +308,7 @@ class EpubRenderer {
                         el.style.margin = '20px auto';
                         el.style.borderRadius = '8px';
                         el.style.boxShadow = '0 4px 12px rgba(0,0,0,0.3)';
-                        
+
                         const src = el.src || el.getAttribute('src');
                         if (src && !src.startsWith('http') && !src.startsWith('/epub-cover')) {
                             const cleanPath = src.replace(/^\.\.\//, '');
@@ -333,167 +331,115 @@ class EpubRenderer {
                 });
             };
 
-            const showChapter = (chapterIndex) => {
-                if (chapterIndex >= 0 && chapterIndex < this.totalChapters) {
-                    this.currentChapter = chapterIndex;
-                    chapterSelect.value = chapterIndex;
-                    
-                    window.logger.info(`[EPUB Debug] Instance ${this.instanceId}: Showing chapter ${chapterIndex + 1} of ${this.totalChapters}, double-page: ${this.doublePageMode}`);
-                    
-                    // Clear both content areas first
-                    contentArea.innerHTML = '<div style="color: yellow; text-align: center; padding: 20px;">🔄 Loading left page...</div>';
-                    contentArea2.innerHTML = '<div style="color: yellow; text-align: center; padding: 20px;">🔄 Loading right page...</div>';
-                    
-                    const processContent = (content) => {
-                        window.logger.info('[EPUB] Original content sample:', content.substring(0, 200));
-                        
-                        // Rewrite image URLs to use the epub-cover endpoint
-                        let processedContent = content;
-                        
-                        // Fix HTML entities and escaped tags that might be causing display issues
-                        processedContent = processedContent
-                            .replace(/&lt;/g, '<')
-                            .replace(/&gt;/g, '>')
-                            .replace(/&amp;/g, '&')
-                            .replace(/&quot;/g, '"')
-                            .replace(/&#39;/g, "'");
-                        
-                        window.logger.info('[EPUB] Processed content sample:', processedContent.substring(0, 200));
-                        
-                        // Rewrite src attributes
-                        processedContent = processedContent.replace(/src=["']([^"']*\.(jpg|jpeg|png|gif))["']/gi, (match, imagePath) => {
-                            const cleanPath = imagePath.replace(/^\.\.\//, '');
-                            return `src="/epub-cover?path=${encodeURIComponent(filePath)}&cover=${encodeURIComponent(cleanPath)}"`;
-                        });
-                        
-                        // Rewrite CSS background-image in style attributes
-                        processedContent = processedContent.replace(/style=["']([^"']*background[^"']*url\(["']?([^"')]*\.(jpg|jpeg|png|gif))["']?\)[^"']*)["']/gi, (match, styleContent, imagePath) => {
-                            const cleanPath = imagePath.replace(/^\.\.\//, '');
-                            const newUrl = `/epub-cover?path=${encodeURIComponent(filePath)}&cover=${encodeURIComponent(cleanPath)}`;
-                            const newStyle = styleContent.replace(/url\(["']?[^"')]*\.(jpg|jpeg|png|gif)["']?\)/gi, `url("${newUrl}")`);
-                            return `style="${newStyle}"`;
-                        });
-                        
-                        // Rewrite CSS background-image in style blocks
-                        processedContent = processedContent.replace(/background-image:\s*url\(["']?([^"')]*\.(jpg|jpeg|png|gif))["']?\)/gi, (match, imagePath) => {
-                            const cleanPath = imagePath.replace(/^\.\.\//, '');
-                            return `background-image: url("/epub-cover?path=${encodeURIComponent(filePath)}&cover=${encodeURIComponent(cleanPath)}")`;
-                        });
-                        
-                        // Rewrite href attributes for image links
-                        processedContent = processedContent.replace(/href=["']([^"']*\.(jpg|jpeg|png|gif))["']/gi, (match, imagePath) => {
-                            const cleanPath = imagePath.replace(/^\.\.\//, '');
-                            return `href="/epub-cover?path=${encodeURIComponent(filePath)}&cover=${encodeURIComponent(cleanPath)}"`;
-                        });
-                        
-                        return processedContent;
-                    };
+            const processContent = (content) => {
+                // Fix HTML entities and escaped tags that might be causing display issues
+                let processedContent = content
+                    .replace(/&lt;/g, '<')
+                    .replace(/&gt;/g, '>')
+                    .replace(/&amp;/g, '&')
+                    .replace(/&quot;/g, '"')
+                    .replace(/&#39;/g, "'");
 
-                    const cleanContent = (container) => {
-                        // Remove duplicate navigation elements from EPUB content
-                        const navElements = container.querySelectorAll('button, input[type="button"], input[type="submit"], a[href*="next"], a[href*="prev"], form');
-                        navElements.forEach(el => {
-                            const text = el.textContent?.toLowerCase() || '';
-                            const href = el.getAttribute('href')?.toLowerCase() || '';
-                            if (text.includes('next') || text.includes('prev') || text.includes('continue') || 
-                                href.includes('next') || href.includes('prev') || el.tagName === 'FORM') {
-                                el.remove();
-                            }
-                        });
-                    };
+                // Rewrite src attributes
+                processedContent = processedContent.replace(/src=["']([^"']*\.(jpg|jpeg|png|gif))["']/gi, (match, imagePath) => {
+                    const cleanPath = imagePath.replace(/^\.\.\//, '');
+                    return `src="/epub-cover?path=${encodeURIComponent(filePath)}&cover=${encodeURIComponent(cleanPath)}"`;
+                });
 
-                    // Load content for left/first area
-                    let content1 = processContent(epubData.chapters[chapterIndex].content);
-                    
-                    contentArea.innerHTML = `
-                        <div style="border-bottom: 2px solid #4ecdc4; margin-bottom: 20px; padding-bottom: 10px;">
-                            <h3 style="color: #4ecdc4; margin: 0; font-size: 1.2rem;">
-                                Chapter ${chapterIndex + 1}: ${epubData.chapters[chapterIndex].title || 'Untitled'}
-                            </h3>
-                        </div>
-                        ${content1}
-                    `;
-                    cleanContent(contentArea);
-                    styleContent(contentArea);
-                    
-                    // Load content for right/second area if in double page mode
-                    if (this.doublePageMode) {
-                        // Simple double-page logic: always show next chapter if available
-                        const nextChapterIndex = chapterIndex + 1;
-                        
-                        window.logger.info(`[EPUB Debug] Double-page mode: Left=Chapter ${chapterIndex + 1}, Right=Chapter ${nextChapterIndex + 1}`);
-                        
-                        if (nextChapterIndex < this.totalChapters) {
-                            // Show next chapter on right page
-                            let content2 = processContent(epubData.chapters[nextChapterIndex].content);
-                            
-                            contentArea2.innerHTML = `
-                                <div style="border-bottom: 2px solid #4ecdc4; margin-bottom: 20px; padding-bottom: 10px;">
-                                    <h3 style="color: #4ecdc4; margin: 0; font-size: 1.2rem;">
-                                        Chapter ${nextChapterIndex + 1}: ${epubData.chapters[nextChapterIndex].title || 'Untitled'}
-                                    </h3>
-                                </div>
-                                ${content2}
-                            `;
-                            cleanContent(contentArea2);
-                            styleContent(contentArea2);
-                        } else {
-                            // No more chapters - show empty page
-                            contentArea2.innerHTML = '<div style="color: rgba(255,255,255,0.5); text-align: center; padding: 50px; font-style: italic;">End of book</div>';
-                        }
+                // Rewrite CSS background-image in style attributes
+                processedContent = processedContent.replace(/style=["']([^"']*background[^"']*url\(["']?([^"')]*\.(jpg|jpeg|png|gif))["']?\)[^"']*)["']/gi, (match, styleContent, imagePath) => {
+                    const cleanPath = imagePath.replace(/^\.\.\//, '');
+                    const newUrl = `/epub-cover?path=${encodeURIComponent(filePath)}&cover=${encodeURIComponent(cleanPath)}`;
+                    const newStyle = styleContent.replace(/url\(["']?[^"')]*\.(jpg|jpeg|png|gif)["']?\)/gi, `url("${newUrl}")`);
+                    return `style="${newStyle}"`;
+                });
+
+                // Rewrite CSS background-image in style blocks
+                processedContent = processedContent.replace(/background-image:\s*url\(["']?([^"')]*\.(jpg|jpeg|png|gif))["']?\)/gi, (match, imagePath) => {
+                    const cleanPath = imagePath.replace(/^\.\.\//, '');
+                    return `background-image: url("/epub-cover?path=${encodeURIComponent(filePath)}&cover=${encodeURIComponent(cleanPath)}")`;
+                });
+
+                // Rewrite href attributes for image links
+                processedContent = processedContent.replace(/href=["']([^"']*\.(jpg|jpeg|png|gif))["']/gi, (match, imagePath) => {
+                    const cleanPath = imagePath.replace(/^\.\.\//, '');
+                    return `href="/epub-cover?path=${encodeURIComponent(filePath)}&cover=${encodeURIComponent(cleanPath)}"`;
+                });
+
+                return processedContent;
+            };
+
+            const cleanContent = (container) => {
+                // Remove duplicate navigation elements from EPUB content
+                const navElements = container.querySelectorAll('button, input[type="button"], input[type="submit"], a[href*="next"], a[href*="prev"], form');
+                navElements.forEach(el => {
+                    const text = el.textContent?.toLowerCase() || '';
+                    const href = el.getAttribute('href')?.toLowerCase() || '';
+                    if (text.includes('next') || text.includes('prev') || text.includes('continue') ||
+                        href.includes('next') || href.includes('prev') || el.tagName === 'FORM') {
+                        el.remove();
                     }
-                    
-                    // Update page info and navigation
-                    if (this.doublePageMode) {
-                        const nextChapterIndex = chapterIndex + 1;
-                        if (nextChapterIndex < this.totalChapters) {
-                            pageInfo.textContent = `Chapters ${chapterIndex + 1}-${nextChapterIndex + 1} of ${this.totalChapters}`;
-                        } else {
-                            pageInfo.textContent = `Chapter ${chapterIndex + 1} of ${this.totalChapters}`;
-                        }
+                });
+            };
+
+            const fillPage = (area, index) => {
+                const chapter = epubData.chapters[index];
+                area.innerHTML = `
+                    <div style="border-bottom: 2px solid #4ecdc4; margin-bottom: 20px; padding-bottom: 10px;">
+                        <h3 style="color: #4ecdc4; margin: 0; font-size: 1.2rem;">
+                            Chapter ${index + 1}: ${epubEscape(chapter.title || 'Untitled')}
+                        </h3>
+                    </div>
+                    ${processContent(chapter.content)}
+                `;
+                cleanContent(area);
+                styleContent(area);
+            };
+
+            const showChapter = (chapterIndex, scroll = 0) => {
+                if (chapterIndex < 0 || chapterIndex >= this.totalChapters) return;
+                this.currentChapter = chapterIndex;
+                chapterSelect.value = chapterIndex;
+
+                fillPage(contentArea, chapterIndex);
+                contentArea.scrollTop = scroll;
+
+                const nextChapterIndex = chapterIndex + 1;
+                const hasNext = nextChapterIndex < this.totalChapters;
+
+                // Double page: the right page shows the next chapter when there is one
+                if (this.doublePageMode) {
+                    if (hasNext) {
+                        fillPage(contentArea2, nextChapterIndex);
+                        contentArea2.scrollTop = 0;
                     } else {
-                        pageInfo.textContent = `Chapter ${chapterIndex + 1} of ${this.totalChapters}`;
+                        contentArea2.innerHTML = '<div style="color: rgba(255,255,255,0.5); text-align: center; padding: 50px; font-style: italic;">End of book</div>';
                     }
-                    
-                    prevBtn.disabled = chapterIndex === 0;
-                    if (this.doublePageMode) {
-                        nextBtn.disabled = chapterIndex >= this.totalChapters - 1;
-                    } else {
-                        nextBtn.disabled = chapterIndex === this.totalChapters - 1;
-                    }
-                    
-                    prevBtn.style.opacity = prevBtn.disabled ? '0.5' : '1';
-                    nextBtn.style.opacity = nextBtn.disabled ? '0.5' : '1';
                 }
-            };
-            
-            const navigatePrev = () => {
-                window.logger.info(`[EPUB Debug] Navigate PREV from chapter ${this.currentChapter + 1}, double-page: ${this.doublePageMode}`);
-                if (!this.doublePageMode) {
-                    showChapter(this.currentChapter - 1);
-                    return;
-                }
-                
-                // Simple double-page navigation: go back by 1 chapter
-                showChapter(this.currentChapter - 1);
+
+                // Update page info and navigation
+                pageInfo.textContent = this.doublePageMode && hasNext
+                    ? `Chapters ${chapterIndex + 1}-${nextChapterIndex + 1} of ${this.totalChapters}`
+                    : `Chapter ${chapterIndex + 1} of ${this.totalChapters}`;
+
+                prevBtn.disabled = chapterIndex === 0;
+                nextBtn.disabled = chapterIndex >= this.totalChapters - 1;
+                prevBtn.style.opacity = prevBtn.disabled ? '0.5' : '1';
+                nextBtn.style.opacity = nextBtn.disabled ? '0.5' : '1';
+
+                this.savePosition();
             };
 
-            const navigateNext = () => {
-                window.logger.info(`[EPUB Debug] Navigate NEXT from chapter ${this.currentChapter + 1}, double-page: ${this.doublePageMode}`);
-                if (!this.doublePageMode) {
-                    showChapter(this.currentChapter + 1);
-                    return;
-                }
-                
-                // Simple double-page navigation: go forward by 1 chapter
-                showChapter(this.currentChapter + 1);
-            };
+            const navigatePrev = () => showChapter(this.currentChapter - 1);
+            const navigateNext = () => showChapter(this.currentChapter + 1);
 
             prevBtn.addEventListener('click', navigatePrev);
             nextBtn.addEventListener('click', navigateNext);
             doublePageToggle.addEventListener('click', toggleDoublePageMode);
             coverModeToggle.addEventListener('click', toggleCoverMode);
             fullscreenBtn.addEventListener('click', () => this.toggleFullscreen());
+            zoomOutBtn.addEventListener('click', () => this.setZoom(this.zoom - EPUB_ZOOM_STEP));
+            zoomInBtn.addEventListener('click', () => this.setZoom(this.zoom + EPUB_ZOOM_STEP));
             chapterSelect.addEventListener('change', (e) => showChapter(parseInt(e.target.value)));
             jumpBtn.addEventListener('click', () => {
                 const chapterNum = parseInt(jumpInput.value, 10);
@@ -503,36 +449,118 @@ class EpubRenderer {
             });
 
             this.handleKeyDown = (e) => {
-                if (e.target.tagName === 'INPUT') return;
-                if (e.key === 'ArrowLeft') {
-                    e.preventDefault();
-                    navigatePrev();
-                } else if (e.key === 'ArrowRight') {
-                    e.preventDefault();
-                    navigateNext();
-                } else if (e.key === 'd' || e.key === 'D') {
-                    e.preventDefault();
-                    toggleDoublePageMode();
-                } else if (e.key === 'c' || e.key === 'C') {
-                    e.preventDefault();
-                    toggleCoverMode();
-                } else if (e.key === 'f' || e.key === 'F') {
-                    e.preventDefault();
-                    this.toggleFullscreen();
-                } else if (e.key === 'Escape') {
-                    e.preventDefault();
-                    if (this.isFullscreen) {
-                        this.exitFullscreen();
+                const tag = e.target.tagName;
+                if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+                if (e.ctrlKey || e.altKey || e.metaKey) return;
+                switch (e.key) {
+                    case 'ArrowLeft':
+                    case 'a':
+                        e.preventDefault();
+                        navigatePrev();
+                        break;
+                    case 'ArrowRight':
+                        e.preventDefault();
+                        navigateNext();
+                        break;
+                    case 'Home':
+                        e.preventDefault();
+                        showChapter(0);
+                        break;
+                    case 'End':
+                        e.preventDefault();
+                        showChapter(this.totalChapters - 1);
+                        break;
+                    case '+':
+                    case '=':
+                        e.preventDefault();
+                        this.setZoom(this.zoom + EPUB_ZOOM_STEP);
+                        break;
+                    case '-':
+                        e.preventDefault();
+                        this.setZoom(this.zoom - EPUB_ZOOM_STEP);
+                        break;
+                    case 'd':
+                    case 'D':
+                        e.preventDefault();
+                        toggleDoublePageMode();
+                        break;
+                    case 'v':
+                    case 'V':
+                        e.preventDefault();
+                        toggleCoverMode();
+                        break;
+                    case 'f':
+                    case 'F':
+                        e.preventDefault();
+                        this.toggleFullscreen();
+                        break;
+                    case 'n':
+                    case 'N':
+                    case 'p':
+                    case 'P': {
+                        // n / p: next / previous EPUB in the folder
+                        e.preventDefault();
+                        const step = e.key.toLowerCase() === 'n' ? 1 : -1;
+                        if (options.onAdjacentFile) {
+                            options.onAdjacentFile(step);
+                        } else if (window.fileExplorer && window.fileExplorer.openAdjacentFile) {
+                            window.fileExplorer.openAdjacentFile(fileName, step, ['epub']);
+                        }
+                        break;
                     }
+                    case 'Escape':
+                        if (this.isFullscreen) {
+                            e.preventDefault();
+                            this.exitFullscreen();
+                        }
+                        break;
+                    case 'r': case 'g': case 'y': case 'b': case 'c':
+                    case '1': case '2': case '3': case '4': case '5':
+                        if (typeof handleAnnotationShortcut === 'function') {
+                            handleAnnotationShortcut(e.key);
+                        }
+                        break;
                 }
             };
             document.addEventListener('keydown', this.handleKeyDown);
-            
+
+            // Touch: a horizontal swipe turns the chapter, a tap shows/hides the toolbar
+            let touchStartX = 0;
+            let touchStartY = 0;
+            this.touchHandlers = {
+                start: (e) => {
+                    touchStartX = e.changedTouches[0].clientX;
+                    touchStartY = e.changedTouches[0].clientY;
+                },
+                end: (e) => {
+                    const dx = e.changedTouches[0].clientX - touchStartX;
+                    const dy = e.changedTouches[0].clientY - touchStartY;
+                    if (Math.abs(dx) >= EPUB_SWIPE_MIN_PX && Math.abs(dx) > Math.abs(dy) * 1.5) {
+                        if (dx < 0) navigateNext(); else navigatePrev();
+                    } else if (Math.abs(dx) < 10 && Math.abs(dy) < 10) {
+                        controls.classList.toggle('visible');
+                    }
+                }
+            };
+            this.touchTarget = contentContainer;
+            contentContainer.addEventListener('touchstart', this.touchHandlers.start, { passive: true });
+            contentContainer.addEventListener('touchend', this.touchHandlers.end, { passive: true });
+
+            this.scrollTarget = contentArea;
+            this.onScroll = () => this.savePosition();
+            contentArea.addEventListener('scroll', this.onScroll, { passive: true });
+
             contentOther.appendChild(epubContainer);
             contentOther.style.display = 'block';
-            
-            showChapter(0);
-            
+
+            // Reopen where the reader left off
+            const saved = this.loadPosition();
+            if (saved && saved.chapter >= 0 && saved.chapter < this.totalChapters) {
+                showChapter(saved.chapter, Number(saved.scroll) || 0);
+            } else {
+                showChapter(0);
+            }
+
             // Hide loading popup on success
             if (window.debugConsole) {
                 window.debugConsole.updateProgress('EPUB loaded successfully', 100);
@@ -540,33 +568,33 @@ class EpubRenderer {
                     window.debugConsole.hideProgress();
                 }, 500);
             }
-            
+
         } catch (error) {
             window.logger.error('EPUB render error:', error);
-            
+
             // Hide loading popup on error
             if (window.debugConsole) {
                 window.debugConsole.hideProgress();
             }
-            
+
             // Check if this is a file-not-found error
             const errorMessage = (error.message || error.toString()).toLowerCase();
             const isFileNotFound = ['not found', '404', 'enoent', 'no such file', 'does not exist', 'file not found', 'inaccessible']
                 .some(indicator => errorMessage.includes(indicator));
-            
+
             if (isFileNotFound) {
                 window.logger.info(`[EpubRenderer] File not found: ${fileName}, triggering directory refresh`);
-                
+
                 // Show toast notification
                 if (typeof showToast === 'function') {
                     showToast(`File "${fileName}" not found. The file may have been renamed, moved, or deleted. Refreshing...`, 'info');
                 }
-                
+
                 contentOther.innerHTML = `
                     <div style="padding: 20px; margin: 20px; background: rgba(33, 150, 243, 0.1); border: 1px solid rgba(33, 150, 243, 0.3); border-radius: 8px; color: #64b5f6; font-family: monospace; text-align: center;">
                         <h3 style="color: #64b5f6; margin: 0 0 15px 0;">🔄 File Changed</h3>
                         <p style="margin: 10px 0; font-size: 14px;">
-                            <strong>${fileName}</strong> was not found.
+                            <strong>${epubEscape(fileName)}</strong> was not found.
                         </p>
                         <p style="margin: 10px 0; font-size: 12px; opacity: 0.8;">
                             The file may have been renamed, moved, or deleted. Refreshing directory...
@@ -574,7 +602,7 @@ class EpubRenderer {
                     </div>
                 `;
                 contentOther.style.display = 'block';
-                
+
                 // Trigger directory refresh after a brief delay
                 setTimeout(() => {
                     if (window.fileExplorer && window.fileExplorer.loadFiles) {
@@ -585,14 +613,14 @@ class EpubRenderer {
                 }, 500);
                 return;
             }
-            
+
             contentOther.innerHTML = `
                 <div style="color: red; padding: 20px; background: rgba(255,255,255,0.1); border-radius: 10px;">
                     <h3>Error loading EPUB file</h3>
-                    <p>${error.message}</p>
+                    <p>${epubEscape(error.message)}</p>
                     <p style="margin-top: 15px; font-size: 0.9rem; opacity: 0.8;">
-                        <a href="/files?path=${encodeURIComponent(filePath)}" 
-                           download="${fileName}" 
+                        <a href="/files?path=${encodeURIComponent(filePath)}"
+                           download="${epubEscape(fileName)}"
                            style="color: #4ecdc4; text-decoration: none;">
                             Download file instead
                         </a>
@@ -611,105 +639,18 @@ class EpubRenderer {
         }
     }
 
+    // Fullscreen is a CSS overlay (.epub-fullscreen-overlay in style.css): the container moves into it
+    // and keeps its own markup, so entering and leaving only reparent the node.
     enterFullscreen() {
-        if (this.isFullscreen) return;
+        if (this.isFullscreen || !this.container) return;
 
-        const epubContainer = document.querySelector('.epub-container');
-        if (!epubContainer) return;
-
-        // Store original parent and position
-        this.originalParent = epubContainer.parentNode;
-
-        // Create fullscreen container
+        this.originalParent = this.container.parentNode;
         this.fullscreenContainer = document.createElement('div');
         this.fullscreenContainer.className = 'epub-fullscreen-overlay';
-        this.fullscreenContainer.style.cssText = `
-            position: fixed;
-            top: 0;
-            left: 0;
-            width: 100vw;
-            height: 100vh;
-            background: #1a1a1a;
-            z-index: 10000;
-            display: flex;
-            flex-direction: column;
-        `;
-
-        // Move epub container to fullscreen
-        this.fullscreenContainer.appendChild(epubContainer);
+        this.fullscreenContainer.appendChild(this.container);
         document.body.appendChild(this.fullscreenContainer);
 
-        // Update styles for fullscreen
-        epubContainer.style.cssText = `
-            width: 100%;
-            height: 100%;
-            display: flex;
-            flex-direction: column;
-            background: #1a1a1a;
-            padding: 20px;
-            box-sizing: border-box;
-        `;
-
-        // Update content container for fullscreen
-        const contentContainer = epubContainer.querySelector('.epub-content-container');
-        if (contentContainer) {
-            contentContainer.style.cssText = `
-                flex: 1;
-                display: flex;
-                gap: 20px;
-                min-height: 0;
-                max-height: none;
-            `;
-        }
-
-        // Update content areas for fullscreen
-        const contentAreas = epubContainer.querySelectorAll('#epub-content, #epub-content-2');
-        contentAreas.forEach(area => {
-            area.style.cssText = `
-                flex: 1;
-                overflow-y: auto;
-                background: rgba(255, 255, 255, 0.05);
-                border-radius: 10px;
-                padding: 30px;
-                border: 1px solid rgba(255, 255, 255, 0.1);
-                font-family: 'Georgia', 'Times New Roman', serif;
-                font-size: 18px;
-                line-height: 1.8;
-                color: #ffffff;
-                box-shadow: inset 0 2px 8px rgba(0,0,0,0.2);
-                scrollbar-width: thin;
-                scrollbar-color: #4ecdc4 transparent;
-            `;
-        });
-
-        // Update controls for fullscreen
-        const controls = epubContainer.querySelector('.epub-controls');
-        if (controls) {
-            controls.style.cssText = `
-                position: static;
-                bottom: auto;
-                left: auto;
-                right: auto;
-                display: flex;
-                justify-content: center;
-                align-items: center;
-                padding: 15px 20px;
-                background: rgba(0, 0, 0, 0.8);
-                backdrop-filter: blur(10px);
-                border-top: 1px solid rgba(255, 255, 255, 0.2);
-                flex-wrap: wrap;
-                gap: 10px;
-                z-index: 10;
-                opacity: 1;
-                transition: opacity 0.3s ease-in-out;
-                order: -1;
-                margin-bottom: 20px;
-                border-radius: 10px;
-            `;
-        }
-
-        // Update fullscreen button
-        const fullscreenBtn = controls?.querySelector('#epub-fullscreen');
+        const fullscreenBtn = this.container.querySelector('#epub-fullscreen');
         if (fullscreenBtn) {
             fullscreenBtn.textContent = '🪟 Exit Fullscreen';
             fullscreenBtn.title = 'Exit Fullscreen (ESC key)';
@@ -720,94 +661,18 @@ class EpubRenderer {
     }
 
     exitFullscreen() {
-        if (!this.isFullscreen || !this.fullscreenContainer || !this.originalParent) return;
+        if (!this.isFullscreen || !this.fullscreenContainer) return;
 
-        const epubContainer = this.fullscreenContainer.querySelector('.epub-container');
-        if (epubContainer) {
-            // Restore original styles
-            epubContainer.style.cssText = `
-                background: rgba(255, 255, 255, 0.1);
-                padding: 20px;
-                border-radius: 15px;
-                border: 1px solid rgba(255, 255, 255, 0.2);
-                height: 100%;
-                overflow: visible;
-                display: flex;
-                flex-direction: column;
-                position: relative;
-            `;
-
-            // Restore content container
-            const contentContainer = epubContainer.querySelector('.epub-content-container');
-            if (contentContainer) {
-                contentContainer.style.cssText = `
-                    flex: 1;
-                    display: flex;
-                    gap: 20px;
-                    min-height: 400px;
-                    max-height: 60vh;
-                `;
-            }
-
-            // Restore content areas
-            const contentAreas = epubContainer.querySelectorAll('#epub-content, #epub-content-2');
-            contentAreas.forEach(area => {
-                area.style.cssText = `
-                    flex: 1;
-                    overflow-y: auto;
-                    background: rgba(255, 255, 255, 0.05);
-                    border-radius: 10px;
-                    padding: 30px;
-                    border: 1px solid rgba(255, 255, 255, 0.1);
-                    font-family: 'Georgia', 'Times New Roman', serif;
-                    font-size: 16px;
-                    line-height: 1.8;
-                    color: #ffffff;
-                    box-shadow: inset 0 2px 8px rgba(0,0,0,0.2);
-                    scrollbar-width: thin;
-                    scrollbar-color: #4ecdc4 transparent;
-                    display: block;
-                `;
-            });
-
-            // Restore controls
-            const controls = epubContainer.querySelector('.epub-controls');
-            if (controls) {
-                controls.style.cssText = `
-                    position: absolute;
-                    bottom: 0;
-                    left: 0;
-                    right: 0;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    padding: 10px;
-                    background: rgba(0, 0, 0, 0.6);
-                    backdrop-filter: blur(10px);
-                    border-top: 1px solid rgba(255, 255, 255, 0.2);
-                    flex-wrap: wrap;
-                    gap: 10px;
-                    z-index: 10;
-                    opacity: 0;
-                    transition: opacity 0.3s ease-in-out;
-                `;
-            }
-
-            // Update fullscreen button
-            const fullscreenBtn = controls?.querySelector('#epub-fullscreen');
+        if (this.container && this.originalParent) {
+            const fullscreenBtn = this.container.querySelector('#epub-fullscreen');
             if (fullscreenBtn) {
                 fullscreenBtn.textContent = '📺 Fullscreen';
                 fullscreenBtn.title = 'Toggle Fullscreen (F key)';
             }
-
-            // Move back to original parent
-            this.originalParent.appendChild(epubContainer);
+            this.originalParent.appendChild(this.container);
         }
 
-        // Remove fullscreen container
-        document.body.removeChild(this.fullscreenContainer);
-
-        // Reset state
+        this.fullscreenContainer.remove();
         this.fullscreenContainer = null;
         this.originalParent = null;
         this.isFullscreen = false;

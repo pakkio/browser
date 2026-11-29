@@ -96,7 +96,7 @@ class AISummaryManager {
             'php', 'rb', 'go', 'rs', 'swift', 'kt', 'dart',
             'html', 'css', 'scss', 'less', 'sql', 'sh', 'bat',
             'yml', 'yaml', 'toml', 'ini', 'conf', 'cfg', 'rtf',
-            'pdf' // Add PDF support
+            'pdf', 'epub' // rendered text is read from the open reader
         ];
 
         // Exclude binary types that definitely can't be summarized
