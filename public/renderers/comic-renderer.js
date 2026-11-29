@@ -1133,9 +1133,13 @@ class ComicRenderer {
             pageImg1.style.opacity = '0.5';
             pageImg2.style.opacity = '0.5';
             
-            // Show brief loading popup for page navigation (only if not initial load)
-            if (window.debugConsole && page > 1) {
-                window.debugConsole.showProgress(`Loading ${this.pageLabel(leftPage)}...`, 40);
+            // Brief loading popup for page navigation; on the first page the open popup keeps moving
+            // instead of sitting on "Comic loaded" while the archive is read
+            if (window.debugConsole) {
+                const fetching = this.pageCache.has(leftPage) ? 'Showing' : 'Extracting';
+                const label = `${fetching} ${this.pageLabel(leftPage)}${page === 1 ? ' from the archive' : ''}...`;
+                if (page > 1) window.debugConsole.showProgress(label, 40);
+                else window.debugConsole.updateProgress(label, 70);
             }
             
             const leftUrl = this.pageCache.has(leftPage) ? 
@@ -1194,6 +1198,7 @@ class ComicRenderer {
             }
             
             if (statusElement) statusElement.textContent = '';
+            if (window.debugConsole && page === 1) window.debugConsole.updateProgress('Decoding the page...', 90);
             this.updatePageInfo();
             this.preloadAdjacentPages(leftPage);
             
