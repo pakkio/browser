@@ -21,7 +21,7 @@ function epubStorageSet(key, value) {
 class EpubRenderer {
     constructor() {
         this.handleKeyDown = null;
-        this.doublePageMode = true;
+        this.doublePageMode = false; // one continuous flow, like the other readers; d switches to two pages
         this.coverMode = true;
         this.currentChapter = 0;
         this.totalChapters = 0;
@@ -226,6 +226,8 @@ class EpubRenderer {
             const contentArea2 = document.createElement('div');
             contentArea2.id = 'epub-content-2';
             contentArea2.className = 'epub-page';
+
+            contentArea2.style.display = this.doublePageMode ? 'block' : 'none';
 
             contentContainer.appendChild(contentArea);
             contentContainer.appendChild(contentArea2);
