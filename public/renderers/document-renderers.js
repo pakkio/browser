@@ -59,8 +59,15 @@ class EpubRenderer {
         this.scrollTarget = null;
         this.onScroll = null;
         this.flushPosition();
+        if (this.onFullscreenChange) {
+            document.removeEventListener('fullscreenchange', this.onFullscreenChange);
+            this.onFullscreenChange = null;
+        }
         if (this.isFullscreen) {
             this.exitFullscreen();
+        }
+        if (this.focusView) {
+            this.toggleFocusView();
         }
         this.container = null;
     }
@@ -432,6 +439,22 @@ class EpubRenderer {
 
             const navigatePrev = () => showChapter(this.currentChapter - 1);
             const navigateNext = () => showChapter(this.currentChapter + 1);
+            // . / , step through the text a screen at a time (the "panel" of a book), rolling over chapters
+            const stepScreen = (dir) => {
+                const area = this.scrollTarget;
+                if (!area) return;
+                const max = area.scrollHeight - area.clientHeight;
+                if (dir > 0 && area.scrollTop >= max - 4) {
+                    navigateNext();
+                } else if (dir < 0 && area.scrollTop <= 4) {
+                    if (this.currentChapter > 0) {
+                        navigatePrev();
+                        requestAnimationFrame(() => { area.scrollTop = area.scrollHeight; });
+                    }
+                } else {
+                    area.scrollBy({ top: dir * area.clientHeight * 0.85, behavior: 'smooth' });
+                }
+            };
 
             prevBtn.addEventListener('click', navigatePrev);
             nextBtn.addEventListener('click', navigateNext);
@@ -461,6 +484,20 @@ class EpubRenderer {
                     case 'ArrowRight':
                         e.preventDefault();
                         navigateNext();
+                        break;
+                    case '.':
+                        e.preventDefault();
+                        stepScreen(1);
+                        break;
+                    case ',':
+                        e.preventDefault();
+                        stepScreen(-1);
+                        break;
+                    case 'z':
+                    case 'Z':
+                        // z: focus view (side panels hidden, browser full screen), like the video player
+                        e.preventDefault();
+                        this.toggleFocusView();
                         break;
                     case 'Home':
                         e.preventDefault();
@@ -523,6 +560,12 @@ class EpubRenderer {
                 }
             };
             document.addEventListener('keydown', this.handleKeyDown);
+
+            // Esc in browser full screen is eaten by the browser: close the overlay with it
+            this.onFullscreenChange = () => {
+                if (!document.fullscreenElement && this.isFullscreen) this.exitFullscreen();
+            };
+            document.addEventListener('fullscreenchange', this.onFullscreenChange);
 
             // Touch: a horizontal swipe turns the chapter, a tap shows/hides the toolbar
             let touchStartX = 0;
@@ -631,6 +674,13 @@ class EpubRenderer {
         }
     }
 
+    toggleFocusView() {
+        this.focusView = !this.focusView;
+        if (window.fileExplorer && window.fileExplorer.setFocusView) {
+            window.fileExplorer.setFocusView(this.focusView);
+        }
+    }
+
     toggleFullscreen() {
         if (this.isFullscreen) {
             this.exitFullscreen();
@@ -657,6 +707,9 @@ class EpubRenderer {
         }
 
         this.isFullscreen = true;
+        if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+            document.documentElement.requestFullscreen().catch(() => { /* needs a user gesture */ });
+        }
         window.logger.info('EPUB entered fullscreen mode');
     }
 
@@ -676,6 +729,9 @@ class EpubRenderer {
         this.fullscreenContainer = null;
         this.originalParent = null;
         this.isFullscreen = false;
+        if (document.fullscreenElement && document.exitFullscreen) {
+            document.exitFullscreen().catch(() => { /* already leaving full screen */ });
+        }
         window.logger.info('EPUB exited fullscreen mode');
     }
 }
