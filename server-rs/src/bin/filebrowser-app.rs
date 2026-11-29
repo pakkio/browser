@@ -134,10 +134,12 @@ h1{{margin:6px 0 0;font-size:26px;font-weight:600;letter-spacing:.5px}}
         title: &str,
         origin: &str,
         visible: bool,
+        maximized: bool,
     ) -> Result<(Window, WebView), String> {
         let window = WindowBuilder::new()
             .with_title(title)
             .with_inner_size(LogicalSize::new(1400.0, 900.0))
+            .with_maximized(maximized)
             .with_window_icon(window_icon())
             .with_visible(visible)
             .build(target)
@@ -289,7 +291,7 @@ h1{{margin:6px 0 0;font-size:26px;font-weight:600;letter-spacing:.5px}}
         let origin = format!("http://localhost:{}/", port);
         let url = format!("{}{}", origin, if help_page { "?help=shortcuts" } else { "" });
         // Hidden until its page is ready, while the splash shows
-        let main = open_window(&event_loop, &mut context, &proxy, &url, &format!("File Browser - {}", folder), &origin, splash.is_none());
+        let main = open_window(&event_loop, &mut context, &proxy, &url, &format!("File Browser - {}", folder), &origin, splash.is_none(), true);
         let (main_window, main_view) = match main {
             Ok(w) => w,
             Err(e) => {
@@ -342,7 +344,7 @@ h1{{margin:6px 0 0;font-size:26px;font-weight:600;letter-spacing:.5px}}
                     }
                 }
                 Event::UserEvent(UserEvent::Open(url)) => {
-                    match open_window(target, &mut context, &proxy, &url, &title_for(&url, &folder), &origin, true) {
+                    match open_window(target, &mut context, &proxy, &url, &title_for(&url, &folder), &origin, true, false) {
                         Ok((w, v)) => {
                             windows.insert(w.id(), (w, v));
                         }
