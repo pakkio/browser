@@ -21,11 +21,28 @@ const GRID_SIDE: usize = 500;
 const BACKGROUND_TOLERANCE: i32 = 28;
 const GUTTER_INK: f64 = 0.012;
 const GUTTER_SIZE: f64 = 0.012;
+// Second pass, for scanned albums: thin gutters, a tilted scan and shadowed page edges
+const FINE_GUTTER_SIZE: f64 = 0.003;
+const FINE_GUTTER_INK: f64 = 0.05; // balloon tails and stray strokes may cross a gutter
+const FINE_MAX_PANEL_AREA: f64 = 0.5; // one box this big means the layout was missed
+const EDGE_BAND: f64 = 0.04; // outer band of the page left out, where scans darken
+const SKEW_STEP: f64 = 0.0025; // tilt tried, as the slope of a gutter (about 0.14 degrees a step)
+const SKEW_STEPS: i32 = 12; // up to about 1.7 degrees either way
 const MIN_SIDE: f64 = 0.03;
 const MIN_AREA: f64 = 0.015;
 const MAX_GUTTER_PANELS: usize = 12;
 const MIN_COVERAGE: f64 = 0.35;
 const FULL_PAGE_AREA: f64 = 0.7;
+
+/// Gutter limits of one pass of the X-Y cut.
+#[derive(Clone, Copy)]
+struct Pass {
+    gutter_size: f64,
+    gutter_ink: f64,
+}
+
+const FIRST_PASS: Pass = Pass { gutter_size: GUTTER_SIZE, gutter_ink: GUTTER_INK };
+const SCANNED_PASS: Pass = Pass { gutter_size: FINE_GUTTER_SIZE, gutter_ink: FINE_GUTTER_INK };
 
 #[derive(Clone, Copy, Debug)]
 struct Bx {
@@ -58,12 +75,12 @@ fn profile(ink: &[u8], w: usize, b: &Bx, rows: bool) -> Vec<f64> {
 }
 
 /// Runs of content, split wherever a gap of at least `min_gap` cells separates them.
-fn spans(values: &[f64], min_gap: Option<usize>) -> Vec<(usize, usize)> {
+fn spans(values: &[f64], min_gap: Option<usize>, gutter_ink: f64) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut start: Option<usize> = None;
     let mut last = 0usize;
     for (i, &v) in values.iter().enumerate() {
-        if v <= GUTTER_INK {
+        if v <= gutter_ink {
             continue;
         }
         if let (Some(s), Some(g)) = (start, min_gap) {
@@ -83,37 +100,186 @@ fn spans(values: &[f64], min_gap: Option<usize>) -> Vec<(usize, usize)> {
     out
 }
 
-fn trim(ink: &[u8], w: usize, b: Bx) -> Option<Bx> {
-    let rows = spans(&profile(ink, w, &b, true), None);
+fn trim(ink: &[u8], w: usize, b: Bx, pass: Pass) -> Option<Bx> {
+    let rows = spans(&profile(ink, w, &b, true), None, pass.gutter_ink);
     let r = rows.first()?;
     let rt = Bx { y0: b.y0 + r.0, y1: b.y0 + r.1, ..b };
-    let cols = spans(&profile(ink, w, &rt, false), None);
+    let cols = spans(&profile(ink, w, &rt, false), None, pass.gutter_ink);
     let c = cols.first()?;
     Some(Bx { x0: b.x0 + c.0, x1: b.x0 + c.1, ..rt })
 }
 
-fn cut(ink: &[u8], w: usize, b: Bx, rows: bool) -> Vec<Bx> {
+fn cut(ink: &[u8], w: usize, b: Bx, rows: bool, pass: Pass) -> Vec<Bx> {
     let side = if rows { b.gh } else { b.gw } as f64;
-    let min_gap = ((side * GUTTER_SIZE + 0.5).floor() as usize).max(2);
-    spans(&profile(ink, w, &b, rows), Some(min_gap))
+    let min_gap = ((side * pass.gutter_size + 0.5).floor() as usize).max(2);
+    spans(&profile(ink, w, &b, rows), Some(min_gap), pass.gutter_ink)
         .into_iter()
         .map(|(a, e)| if rows { Bx { y0: b.y0 + a, y1: b.y0 + e, ..b } } else { Bx { x0: b.x0 + a, x1: b.x0 + e, ..b } })
         .collect()
 }
 
 /// X-Y cut: split along row gutters, then column gutters, until no gutter is left.
-fn split(ink: &[u8], w: usize, b: Bx, rows: bool, leaves: &mut Vec<Bx>, other_tried: bool) {
-    let Some(inner) = trim(ink, w, b) else { return };
-    let parts = cut(ink, w, inner, rows);
+fn split(ink: &[u8], w: usize, b: Bx, rows: bool, leaves: &mut Vec<Bx>, pass: Pass, other_tried: bool) {
+    let Some(inner) = trim(ink, w, b, pass) else { return };
+    let parts = cut(ink, w, inner, rows, pass);
     if parts.len() > 1 {
         for p in parts {
-            split(ink, w, p, !rows, leaves, false);
+            split(ink, w, p, !rows, leaves, pass, false);
         }
     } else if !other_tried {
-        split(ink, w, inner, !rows, leaves, true);
+        split(ink, w, inner, !rows, leaves, pass, true);
     } else {
         leaves.push(inner);
     }
+}
+
+/// Grid cell of the page as scanned that cell (u, v) of the page turned by the slope t comes
+/// from (a small-angle turn about the centre), rounded like Math.floor(v + 0.5).
+#[inline]
+fn source_cell(u: usize, v: usize, t: f64, w: usize, h: usize) -> (i64, i64) {
+    let (sx, sy) = source(u as f64, v as f64, t, w, h);
+    ((sx + 0.5).floor() as i64, (sy + 0.5).floor() as i64)
+}
+
+#[inline]
+fn source(u: f64, v: f64, t: f64, w: usize, h: usize) -> (f64, f64) {
+    let (cx, cy) = (w as f64 / 2.0, h as f64 / 2.0);
+    (cx + (u - cx) - (v - cy) * t, cy + (v - cy) + (u - cx) * t)
+}
+
+/// Ink grid of the page turned by the slope t; cells from outside the page are background.
+fn turn(ink: &[u8], w: usize, h: usize, t: f64) -> Vec<u8> {
+    let mut out = vec![0u8; w * h];
+    for v in 0..h {
+        for u in 0..w {
+            let (x, y) = source_cell(u, v, t, w, h);
+            if x >= 0 && (x as usize) < w && y >= 0 && (y as usize) < h {
+                out[v * w + u] = ink[y as usize * w + x as usize];
+            }
+        }
+    }
+    out
+}
+
+/// Rows that would be gutters between content if the page were turned by the slope t. Empty
+/// rows above the first and below the last content row are not counted: turning the page
+/// slants its top and bottom edges, which would always make the untilted page look best.
+fn gutter_rows(ink: &[u8], w: usize, h: usize, t: f64) -> usize {
+    let mut count = 0;
+    let mut inside = 0;
+    let mut seen_content = false;
+    for v in 0..h {
+        let mut n = 0usize;
+        let mut gutter = true;
+        for u in 0..w {
+            let (x, y) = source_cell(u, v, t, w, h);
+            if x >= 0 && (x as usize) < w && y >= 0 && (y as usize) < h && ink[y as usize * w + x as usize] != 0 {
+                n += 1;
+                if n as f64 / w as f64 > FINE_GUTTER_INK {
+                    gutter = false;
+                    break;
+                }
+            }
+        }
+        if !gutter {
+            if seen_content {
+                count += inside;
+            }
+            seen_content = true;
+            inside = 0;
+        } else {
+            inside += 1;
+        }
+    }
+    count
+}
+
+/// The tilt that straightens the most gutters; 0 unless another one does strictly better.
+fn find_skew(ink: &[u8], w: usize, h: usize) -> f64 {
+    let mut best = 0.0;
+    let mut best_rows = gutter_rows(ink, w, h, 0.0);
+    for i in 1..=SKEW_STEPS {
+        for t in [i as f64 * SKEW_STEP, -(i as f64) * SKEW_STEP] {
+            let rows = gutter_rows(ink, w, h, t);
+            if rows > best_rows {
+                best = t;
+                best_rows = rows;
+            }
+        }
+    }
+    best
+}
+
+/// Panel boxes in grid cells (x0, y0, x1, y1) found by the X-Y cut.
+fn leaf_boxes(ink: &[u8], w: usize, h: usize, pass: Pass) -> Vec<[f64; 4]> {
+    let mut leaves = Vec::new();
+    split(ink, w, Bx { x0: 0, y0: 0, x1: w, y1: h, gw: w, gh: h }, true, &mut leaves, pass, false);
+    leaves.iter().map(|b| [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64]).collect()
+}
+
+/// Second pass for scanned pages: leave out the edge band (shadows, binding), straighten the
+/// tilt and accept thinner gutters. Boxes are mapped back onto the page as scanned, and a box
+/// that reaches the edge band is stretched to the page edge.
+fn scanned_page_boxes(ink: &[u8], w: usize, h: usize) -> Vec<[f64; 4]> {
+    let bx = (w as f64 * EDGE_BAND + 0.5).floor() as usize;
+    let by = (h as f64 * EDGE_BAND + 0.5).floor() as usize;
+    let mut inner = vec![0u8; w * h];
+    for y in by..h.saturating_sub(by) {
+        for x in bx..w.saturating_sub(bx) {
+            inner[y * w + x] = ink[y * w + x];
+        }
+    }
+    let t = find_skew(&inner, w, h);
+    let grid = if t == 0.0 { inner } else { turn(&inner, w, h, t) };
+    let (wf, hf, bxf, byf) = (w as f64, h as f64, bx as f64, by as f64);
+    leaf_boxes(&grid, w, h, SCANNED_PASS)
+        .into_iter()
+        .map(|[u0, v0, u1, v1]| {
+            let corners = [(u0, v0), (u1, v0), (u0, v1), (u1, v1)].map(|(u, v)| source(u, v, t, w, h));
+            let mut x0 = corners.iter().map(|c| c.0).fold(f64::INFINITY, f64::min).max(0.0);
+            let mut y0 = corners.iter().map(|c| c.1).fold(f64::INFINITY, f64::min).max(0.0);
+            let mut x1 = corners.iter().map(|c| c.0).fold(f64::NEG_INFINITY, f64::max).min(wf);
+            let mut y1 = corners.iter().map(|c| c.1).fold(f64::NEG_INFINITY, f64::max).min(hf);
+            if x0 <= bxf + 1.0 {
+                x0 = 0.0;
+            }
+            if y0 <= byf + 1.0 {
+                y0 = 0.0;
+            }
+            if x1 >= wf - bxf - 1.0 {
+                x1 = wf;
+            }
+            if y1 >= hf - byf - 1.0 {
+                y1 = hf;
+            }
+            [x0, y0, x1, y1]
+        })
+        .collect()
+}
+
+/// Grid boxes as page fractions, or None when they do not look like a panel layout.
+fn to_panels(boxes: &[[f64; 4]], w: usize, h: usize, max_panel_area: f64) -> Option<Vec<Value>> {
+    let (wf, hf) = (w as f64, h as f64);
+    let panels: Vec<[f64; 4]> = boxes
+        .iter()
+        .map(|b| [b[0] / wf, b[1] / hf, (b[2] - b[0]) / wf, (b[3] - b[1]) / hf])
+        .filter(|p| p[2] >= MIN_SIDE && p[3] >= MIN_SIDE && p[2] * p[3] >= MIN_AREA)
+        .map(|p| [round4(p[0]), round4(p[1]), round4(p[2]), round4(p[3])])
+        .collect();
+    if panels.is_empty() || panels.len() > MAX_GUTTER_PANELS {
+        return None;
+    }
+    // A single page-sized panel is as likely a missed layout as a splash page
+    if panels.len() == 1 && panels[0][2] * panels[0][3] >= FULL_PAGE_AREA {
+        return None;
+    }
+    if panels.iter().map(|p| p[2] * p[3]).sum::<f64>() < MIN_COVERAGE {
+        return None;
+    }
+    if panels.iter().any(|p| p[2] * p[3] > max_panel_area) {
+        return None;
+    }
+    Some(panels.into_iter().map(|p| panel_json(p[0], p[1], p[2], p[3])).collect())
 }
 
 /// Panels found from the gutters between them, as fractions of the page in reading order; None
@@ -152,25 +318,8 @@ pub fn detect_by_gutters(jpeg: &[u8]) -> Option<Vec<Value>> {
     if !(0.02..=0.97).contains(&ratio) {
         return None;
     }
-    let mut leaves = Vec::new();
-    split(&ink, w, Bx { x0: 0, y0: 0, x1: w, y1: h, gw: w, gh: h }, true, &mut leaves, false);
-    let (wf, hf) = (w as f64, h as f64);
-    let panels: Vec<[f64; 4]> = leaves
-        .iter()
-        .map(|b| [b.x0 as f64 / wf, b.y0 as f64 / hf, (b.x1 - b.x0) as f64 / wf, (b.y1 - b.y0) as f64 / hf])
-        .filter(|p| p[2] >= MIN_SIDE && p[3] >= MIN_SIDE && p[2] * p[3] >= MIN_AREA)
-        .map(|p| [round4(p[0]), round4(p[1]), round4(p[2]), round4(p[3])])
-        .collect();
-    if panels.is_empty() || panels.len() > MAX_GUTTER_PANELS {
-        return None;
-    }
-    if panels.len() == 1 && panels[0][2] * panels[0][3] >= FULL_PAGE_AREA {
-        return None;
-    }
-    if panels.iter().map(|p| p[2] * p[3]).sum::<f64>() < MIN_COVERAGE {
-        return None;
-    }
-    Some(panels.into_iter().map(|p| panel_json(p[0], p[1], p[2], p[3])).collect())
+    to_panels(&leaf_boxes(&ink, w, h, FIRST_PASS), w, h, 1.0)
+        .or_else(|| to_panels(&scanned_page_boxes(&ink, w, h), w, h, FINE_MAX_PANEL_AREA))
 }
 
 fn panel_json(x: f64, y: f64, w: f64, h: f64) -> Value {
@@ -669,6 +818,37 @@ mod tests {
         let ys: Vec<f64> = panels.iter().map(|p| p["y"].as_f64().unwrap()).collect();
         assert!(xs[0] < xs[1] && ys[0] == ys[1], "{:?}", panels);
         assert!(ys[2] > ys[0] && xs[2] < xs[3], "{:?}", panels);
+    }
+
+    /// A scanned album page: 3 rows of 2 dark panels with 4-pixel gutters, turned by about
+    /// 0.8 degrees, on yellowed paper with a dark shadow along the left edge.
+    fn scanned_page() -> Vec<u8> {
+        let (w, h, t) = (600u32, 900u32, 0.014);
+        let cols = [(20.0, 290.0), (294.0, 580.0)];
+        let rows = [(20.0, 300.0), (304.0, 590.0), (594.0, 880.0)];
+        let img = image::RgbImage::from_fn(w, h, |x, y| {
+            if x < 18 {
+                return image::Rgb([70, 60, 50]);
+            }
+            let (xf, yf, cx, cy) = (x as f64, y as f64, w as f64 / 2.0, h as f64 / 2.0);
+            let u = cx + (xf - cx) + (yf - cy) * t;
+            let v = cy + (yf - cy) - (xf - cx) * t;
+            let inside = cols.iter().any(|&(a, b)| u >= a && u < b) && rows.iter().any(|&(a, b)| v >= a && v < b);
+            if inside { image::Rgb([90, 70, 50]) } else { image::Rgb([235, 215, 175]) }
+        });
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Jpeg).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn gutters_read_a_tilted_scan_with_a_shadowed_edge() {
+        let panels = detect_by_gutters(&scanned_page()).expect("panels");
+        assert_eq!(panels.len(), 6, "{:?}", panels);
+        let f = |i: usize, k: &str| panels[i][k].as_f64().unwrap();
+        assert!(f(1, "x") > f(0, "x") + 0.3, "{:?}", panels);
+        assert!(f(2, "y") > f(0, "y") + 0.2 && f(4, "y") > f(2, "y") + 0.2, "{:?}", panels);
+        assert_eq!(f(0, "x"), 0.0, "{:?}", panels);
     }
 
     #[test]

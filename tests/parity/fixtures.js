@@ -105,6 +105,29 @@ function pageJpeg(cols, rows, shade) {
   return jpeg.encode({ data, width, height }, 90).data;
 }
 
+/**
+ * A scanned album page: 3 rows of 2 panels with 4-pixel gutters, turned by about 0.8 degrees,
+ * on yellowed paper with a dark shadow along the left edge.
+ */
+function scannedPageJpeg() {
+  const width = 600;
+  const height = 900;
+  const t = 0.014;
+  const cols = [[20, 290], [294, 580]];
+  const rows = [[20, 300], [304, 590], [594, 880]];
+  const data = Buffer.alloc(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const u = width / 2 + (x - width / 2) + (y - height / 2) * t;
+      const v = height / 2 + (y - height / 2) - (x - width / 2) * t;
+      const inPanel = cols.some(([a, b]) => u >= a && u < b) && rows.some(([a, b]) => v >= a && v < b);
+      const color = x < 18 ? [70, 60, 50] : inPanel ? [90, 70, 50] : [235, 215, 175];
+      data.set([...color, 255], (y * width + x) * 4);
+    }
+  }
+  return jpeg.encode({ data, width, height }, 90).data;
+}
+
 function deterministicBytes(n, seed) {
   const b = Buffer.alloc(n);
   let s = seed;
@@ -251,4 +274,4 @@ function copyFixtures(from, to) {
   setTimes(to);
 }
 
-module.exports = { buildFixtures, copyFixtures, pageJpeg, zipBuffer, FIXED_TIME };
+module.exports = { buildFixtures, copyFixtures, pageJpeg, scannedPageJpeg, zipBuffer, FIXED_TIME };

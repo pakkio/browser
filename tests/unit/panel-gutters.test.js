@@ -62,4 +62,38 @@ describe('panel detection by gutters', () => {
     test('is unsure about data that is not a JPEG', () => {
         expect(detectPanelsByGutters(Buffer.from('not an image'))).toBeNull();
     });
+
+    test('reads a tilted scan with thin gutters and a shadowed edge', () => {
+        const panels = detectPanelsByGutters(scannedPage());
+        expect(panels).toHaveLength(6);
+        // Reading order: two panels per row, rows top to bottom
+        expect(panels[1].x).toBeGreaterThan(panels[0].x + 0.3);
+        expect(panels[2].y).toBeGreaterThan(panels[0].y + 0.2);
+        expect(panels[4].y).toBeGreaterThan(panels[2].y + 0.2);
+        // The panel along the shadowed edge reaches the page edge
+        expect(panels[0].x).toBe(0);
+    });
 });
+
+/**
+ * A scanned album page: 3 rows of 2 dark panels with 4-pixel gutters, turned by about
+ * 0.8 degrees, on yellowed paper with a dark shadow along the left edge.
+ */
+function scannedPage() {
+    const t = 0.014;
+    const cols = [[20, 290], [294, 580]];
+    const rows = [[20, 300], [304, 590], [594, 880]];
+    const data = Buffer.alloc(W * H * 4);
+    for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+            // Undo the tilt to find where the pixel sits on the straight page
+            const u = W / 2 + (x - W / 2) + (y - H / 2) * t;
+            const v = H / 2 + (y - H / 2) - (x - W / 2) * t;
+            const inPanel = cols.some(([a, b]) => u >= a && u < b) && rows.some(([a, b]) => v >= a && v < b);
+            let color = inPanel ? [90, 70, 50] : [235, 215, 175];
+            if (x < 18) color = [70, 60, 50];
+            data.set([...color, 255], (y * W + x) * 4);
+        }
+    }
+    return jpeg.encode({ data, width: W, height: H }, 90).data;
+}

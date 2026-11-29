@@ -12,7 +12,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const request = require('supertest');
-const { buildFixtures, copyFixtures, pageJpeg } = require('./fixtures');
+const { buildFixtures, copyFixtures, pageJpeg, scannedPageJpeg } = require('./fixtures');
 
 const REPO = path.join(__dirname, '..', '..');
 const EXE = path.join(REPO, 'server-rs', 'target', 'release', process.platform === 'win32' ? 'filebrowser.exe' : 'filebrowser');
@@ -414,6 +414,17 @@ describeIf('Rust server parity with the Node server', () => {
         expect(normalise(r.res.body, '')).toEqual(normalise(n.res.body, ''));
       }
       await same(a => a.post('/api/comic-panels').set('Content-Type', 'text/plain').send('x'));
+    });
+
+    test('panel detection on a tilted scan with thin gutters', async () => {
+      const page = Buffer.from(scannedPageJpeg());
+      const hash = crypto.createHash('sha1').update(page).digest('hex');
+      const cached = path.join(os.homedir(), '.browser', 'cache', 'comic-panels', `${hash}.json`);
+      const [n, r] = await both(a => { fs.rmSync(cached, { force: true }); return a.post('/api/comic-panels').set('Content-Type', 'image/jpeg').send(page); });
+      expect(r.res.status).toBe(200);
+      expect(n.res.body.source).toBe('gutters');
+      expect(n.res.body.panels).toHaveLength(6);
+      expect(normalise(r.res.body, '')).toEqual(normalise(n.res.body, ''));
     });
 
     (havePython() ? test : test.skip)('panel detection with the OpenCV detector', async () => {
