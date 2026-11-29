@@ -1036,23 +1036,30 @@ audio, video {
     --epub-base: 18px;
     width: 100%;
     height: 100%;
+    padding: 0;
+    border: none;
+    border-radius: 0;
     background: #1a1a1a;
     box-sizing: border-box;
+}
+
+/* Really full screen: no title block, the page takes everything, the toolbar floats in on hover/tap */
+/* !important: the header carries inline display:flex */
+.epub-fullscreen-overlay .epub-header {
+    display: none !important;
 }
 
 .epub-fullscreen-overlay .epub-content-container {
     min-height: 0;
     max-height: none;
+    height: 100%;
+    gap: 4px;
 }
 
-.epub-fullscreen-overlay .epub-controls {
-    position: static;
-    opacity: 1;
-    order: -1;
-    margin-bottom: 20px;
-    padding: 15px 20px;
-    background: rgba(0, 0, 0, 0.8);
-    border-radius: 10px;
+.epub-fullscreen-overlay .epub-page {
+    border: none;
+    border-radius: 0;
+    padding: 12px 16px;
 }
 
 /* Notebook styling */
