@@ -572,6 +572,14 @@ class ComicRenderer {
             }
             
             try {
+                // Page 1 is requested alongside the page count and shown as soon as it arrives
+                this.fetchAndCachePage(1).then(url => {
+                    const img = document.getElementById('page-left');
+                    if (url && img && !this.isCleaningUp && this.currentPage <= 1 && !img.getAttribute('src')) {
+                        img.src = url;
+                        img.style.display = 'block';
+                    }
+                });
                 this.setBusy('info', 'Reading the archive (counting pages)');
                 try {
                     await this.loadComicInfo(filePath);
@@ -1277,7 +1285,17 @@ class ComicRenderer {
         }
     }
 
-    async fetchAndCachePage(page) {
+    /** One request per page, even when the opener and loadPage ask for it at the same time. */
+    fetchAndCachePage(page) {
+        this.pageFetches = this.pageFetches || new Map();
+        if (!this.pageFetches.has(page)) {
+            const fetching = this.fetchPageOnce(page).finally(() => this.pageFetches.delete(page));
+            this.pageFetches.set(page, fetching);
+        }
+        return this.pageFetches.get(page);
+    }
+
+    async fetchPageOnce(page) {
         try {
             // Check if we've been cleaned up before starting
             if (this.isCleaningUp || !this.currentFilePath || !this.abortController || this.abortController.signal.aborted) {
