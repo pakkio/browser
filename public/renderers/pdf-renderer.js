@@ -8,8 +8,8 @@ class PDFRenderer {
         this.renderTimeout = null;
         this.uiManager = new PDFUIManager();
         this.filePath = null;
-        this.zoomLevel = 1.0; // Default zoom level
-        this.fitToWidth = true; // Default to fit-to-width mode (shows entire page)
+        this.zoomLevel = 1.7; // Default zoom level (170%)
+        this.fitToWidth = false; // Open at the default zoom; the Fit button switches to fit-to-width
         this.isFullscreen = false;
         this.originalParent = null;
         this.fullscreenContainer = null;
