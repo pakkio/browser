@@ -625,10 +625,12 @@ class ArchiveRenderer {
             this.thumbAbortController = null;
         }
         contentArea.innerHTML = '<div style="padding: 20px;">⏳ Loading archive contents...</div>';
-        
+
+        const stopProgress = this.watchListingProgress(archivePath);
         try {
-            const response = await window.authManager.authenticatedFetch(`/archive-contents?path=${encodeURIComponent(archivePath)}&subPath=${encodeURIComponent(subPath)}`);
-            
+            const response = await window.authManager.authenticatedFetch(`/archive-contents?path=${encodeURIComponent(archivePath)}&subPath=${encodeURIComponent(subPath)}`)
+                .finally(stopProgress);
+
             if (!response.ok) {
                 throw new Error(`HTTP ${response.status}: ${response.statusText}`);
             }
@@ -639,6 +641,44 @@ class ArchiveRenderer {
             window.logger.error('Failed to load archive contents:', error);
             contentArea.innerHTML = `<div style="color: red; padding: 20px;">Error: ${error.message}</div>`;
         }
+    }
+
+    /**
+     * While an archive is being listed, show "entries / total" in the loading popup, polled
+     * from the server. Returns a function that stops the polling.
+     */
+    watchListingProgress(archivePath) {
+        let stopped = false;
+        let timer = null;
+        const poll = async () => {
+            try {
+                const resp = await window.authManager.authenticatedFetch(`/api/archive-progress?path=${encodeURIComponent(archivePath)}`);
+                const p = resp && resp.ok ? await resp.json() : null;
+                if (stopped) return;
+                if (p && p.active && window.debugConsole) {
+                    let label = 'Reading archive...';
+                    let pct = null;
+                    if (p.total) {
+                        label = `Reading archive... ${p.entries} / ${p.total}`;
+                        pct = p.entries / p.total;
+                    } else if (p.entries) {
+                        label = `Reading archive... ${p.entries} files`;
+                        if (p.size && p.bytes) pct = p.bytes / p.size;
+                    }
+                    // The popup is already at 60% when the listing starts
+                    const shown = pct === null ? 60 : Math.round(60 + Math.min(1, pct) * 35);
+                    window.debugConsole.updateProgressOverlay(label, shown);
+                }
+            } catch {
+                // Older servers have no progress endpoint: the popup keeps its plain text
+            }
+            if (!stopped) timer = setTimeout(poll, 400);
+        };
+        timer = setTimeout(poll, 300);
+        return () => {
+            stopped = true;
+            clearTimeout(timer);
+        };
     }
 
     renderFileList(files, archivePath, currentPath, contentArea, pathDisplay, backBtn) {
@@ -853,7 +893,7 @@ class ArchiveRenderer {
 
         const updateProgress = () => {
             const pct = total > 0 ? Math.round((loaded / total) * 100) : 100;
-            if (percentEl) percentEl.textContent = `${pct}%`;
+            if (percentEl) percentEl.textContent = `${loaded} / ${total} · ${pct}%`;
             if (fillEl) fillEl.style.width = `${pct}%`;
             if (pct >= 100) {
                 setTimeout(() => {

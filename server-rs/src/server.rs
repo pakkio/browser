@@ -195,6 +195,7 @@ pub fn build_router(state: AppRef) -> Router {
         .route("/cover.jpg", get(documents::cover_fallback))
         .route("/images/{filename}", get(documents::images_placeholder))
         .route("/archive-contents", get(archives::contents))
+        .route("/api/archive-progress", get(archives::progress))
         .route("/archive-file", get(archives::file))
         // Comics
         .route("/api/comic-info", get(comics::info))

@@ -13,6 +13,7 @@ const {
 } = require('../lib/epub-handlers');
 const {
   serveArchiveContents,
+  serveArchiveProgress,
   serveArchiveFile,
 } = require('../lib/archive-handlers');
 
@@ -46,6 +47,7 @@ router.get('/archive-contents', asyncHandler((req, res, next) => {
   // Cache is injected by the server; accessed via req.app.locals
   serveArchiveContents(req, res, req.app.locals.cache);
 }));
+router.get('/api/archive-progress', serveArchiveProgress);
 router.get('/archive-file', asyncHandler(serveArchiveFile));
 
 module.exports = router;

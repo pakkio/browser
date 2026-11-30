@@ -1,8 +1,11 @@
 //! Archive browsing: listing a folder level of a ZIP / RAR / TAR (.tar, .tgz, .tar.gz, .oar)
 //! and extracting one file from it (lib/archive-handlers.js).
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use axum::extract::State;
 use axum::http::header;
@@ -16,6 +19,87 @@ use crate::util::{blocking_stream, hex_dump, KeyedLocks};
 #[derive(Default)]
 pub struct ArchiveState {
     zip_index: KeyedLocks,
+    /// Archives being listed right now, by full path, for GET /api/archive-progress
+    listing: Mutex<HashMap<String, Arc<Progress>>>,
+}
+
+/// How far the listing of one archive has got: entries read, entries in all (0 while unknown),
+/// and bytes of the file read so far.
+#[derive(Default)]
+pub struct Progress {
+    entries: AtomicU64,
+    total: AtomicU64,
+    bytes: AtomicU64,
+    size: u64,
+}
+
+impl Progress {
+    fn entry(&self) {
+        self.entries.fetch_add(1, Ordering::Relaxed);
+    }
+    fn to_json(&self) -> Value {
+        let total = self.total.load(Ordering::Relaxed);
+        json!({
+            "active": true,
+            "entries": self.entries.load(Ordering::Relaxed),
+            "total": if total > 0 { Some(total) } else { None },
+            "bytes": self.bytes.load(Ordering::Relaxed),
+            "size": self.size,
+        })
+    }
+}
+
+/// A reader that adds what it reads to a listing's byte count.
+struct Counting<R> {
+    inner: R,
+    progress: Option<Arc<Progress>>,
+}
+
+impl<R: Read> Read for Counting<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if let Some(p) = &self.progress {
+            p.bytes.fetch_add(n as u64, Ordering::Relaxed);
+        }
+        Ok(n)
+    }
+}
+
+impl<R: Seek> Seek for Counting<R> {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+/// Registers a listing for the progress endpoint; it leaves the registry when dropped.
+struct Listing<'a> {
+    state: &'a ArchiveState,
+    key: String,
+    progress: Arc<Progress>,
+}
+
+impl<'a> Listing<'a> {
+    fn start(state: &'a ArchiveState, file_path: &str) -> Self {
+        let size = std::fs::metadata(file_path).map(|m| m.len()).unwrap_or(0);
+        let progress = state
+            .listing
+            .lock()
+            .unwrap()
+            .entry(file_path.to_string())
+            .or_insert_with(|| Arc::new(Progress { size, ..Progress::default() }))
+            .clone();
+        Listing { state, key: file_path.to_string(), progress }
+    }
+}
+
+impl Drop for Listing<'_> {
+    fn drop(&mut self) {
+        let mut map = self.state.listing.lock().unwrap();
+        // Another request for the same archive may still be using it
+        if map.get(&self.key).is_some_and(|p| Arc::strong_count(p) <= 2) {
+            map.remove(&self.key);
+        }
+    }
 }
 
 /// One entry of an archive: full path inside it, kind, size and date.
@@ -73,10 +157,14 @@ pub fn open_zip(path: &str) -> zip::result::ZipResult<zip::ZipArchive<BufReader<
     zip::ZipArchive::new(BufReader::new(f))
 }
 
-fn zip_all_entries(path: &str) -> Result<Vec<Entry>, String> {
-    let mut z = open_zip(path).map_err(|e| e.to_string())?;
+fn zip_all_entries(path: &str, progress: Arc<Progress>) -> Result<Vec<Entry>, String> {
+    let f = File::open(path).map_err(|e| e.to_string())?;
+    let reader = BufReader::new(Counting { inner: f, progress: Some(progress.clone()) });
+    let mut z = zip::ZipArchive::new(reader).map_err(|e| e.to_string())?;
+    progress.total.store(z.len() as u64, Ordering::Relaxed);
     let mut out = Vec::with_capacity(z.len());
     for i in 0..z.len() {
+        progress.entry();
         let f = z.by_index_raw(i).map_err(|e| e.to_string())?;
         let raw = f.name().replace('\\', "/");
         let is_dir = raw.ends_with('/');
@@ -91,10 +179,15 @@ fn zip_all_entries(path: &str) -> Result<Vec<Entry>, String> {
 }
 
 pub fn rar_all_entries(path: &str) -> Result<Vec<Entry>, String> {
+    rar_entries(path, Arc::default())
+}
+
+fn rar_entries(path: &str, progress: Arc<Progress>) -> Result<Vec<Entry>, String> {
     let archive = unrar::Archive::new(path).open_for_listing().map_err(|e| format!("File is not RAR archive ({})", e))?;
     let mut out = Vec::new();
     for header in archive {
         let h = header.map_err(|e| e.to_string())?;
+        progress.entry();
         out.push(Entry {
             path: h.filename.to_string_lossy().replace('\\', "/"),
             is_dir: h.is_directory(),
@@ -174,7 +267,9 @@ mod indexmap_lite {
     }
 }
 
-async fn cached_entries(app: &AppRef, file_path: &str, op: &str, list: fn(&str) -> Result<Vec<Entry>, String>) -> Result<Vec<Entry>, String> {
+type ListFn = fn(&str, Arc<Progress>) -> Result<Vec<Entry>, String>;
+
+async fn cached_entries(app: &AppRef, file_path: &str, op: &str, list: ListFn) -> Result<Vec<Entry>, String> {
     let key = app.cache.generate_key(file_path, op, "");
     if let Some(Value::Array(a)) = app.cache.get("archive-contents", &key, Some(file_path)) {
         return Ok(a.iter().filter_map(Entry::from_json).collect());
@@ -183,15 +278,17 @@ async fn cached_entries(app: &AppRef, file_path: &str, op: &str, list: fn(&str) 
     if let Some(Value::Array(a)) = app.cache.get("archive-contents", &key, Some(file_path)) {
         return Ok(a.iter().filter_map(Entry::from_json).collect());
     }
-    let fp = file_path.to_string();
-    let entries = tokio::task::spawn_blocking(move || list(&fp)).await.map_err(|e| e.to_string())??;
+    let listing = Listing::start(&app.archives, file_path);
+    let (fp, progress) = (file_path.to_string(), listing.progress.clone());
+    let entries = tokio::task::spawn_blocking(move || list(&fp, progress)).await.map_err(|e| e.to_string())??;
+    drop(listing);
     let arr = Value::Array(entries.iter().map(Entry::to_json).collect());
     app.cache.set("archive-contents", &key, &arr, Some(file_path));
     Ok(entries)
 }
 
 /// The listing of a ZIP folder level, forgiving about wrapper folders the client may add or omit.
-async fn zip_contents(app: &AppRef, file_path: &str, sub_path: &str, op: &str, list: fn(&str) -> Result<Vec<Entry>, String>, index_op: &str) -> Result<Vec<Value>, String> {
+async fn zip_contents(app: &AppRef, file_path: &str, sub_path: &str, op: &str, list: ListFn, index_op: &str) -> Result<Vec<Value>, String> {
     let sub_key = app.cache.generate_key(file_path, op, sub_path);
     if let Some(Value::Array(a)) = app.cache.get("archive-contents", &sub_key, Some(file_path)) {
         if !a.is_empty() {
@@ -235,10 +332,15 @@ fn is_tar_name(p: &str) -> bool {
 
 /// A tar reader that transparently un-gzips (node-tar detects gzip the same way).
 fn open_tar(path: &str) -> std::io::Result<tar::Archive<Box<dyn Read>>> {
+    open_tar_counted(path, None)
+}
+
+fn open_tar_counted(path: &str, progress: Option<Arc<Progress>>) -> std::io::Result<tar::Archive<Box<dyn Read>>> {
     let mut f = File::open(path)?;
     let mut magic = [0u8; 2];
     let n = f.read(&mut magic)?;
     f.seek(SeekFrom::Start(0))?;
+    let f = Counting { inner: f, progress };
     let reader: Box<dyn Read> = if n == 2 && magic == [0x1f, 0x8b] {
         Box::new(flate2::read::MultiGzDecoder::new(BufReader::new(f)))
     } else {
@@ -276,12 +378,13 @@ impl Level {
     }
 }
 
-fn tar_level(file_path: &str, sub_path: &str) -> Result<Vec<Value>, String> {
+fn tar_level(file_path: &str, sub_path: &str, progress: Arc<Progress>) -> Result<Vec<Value>, String> {
     let mut level = Level::default();
     let read = (|| -> std::io::Result<()> {
-        let mut archive = open_tar(file_path)?;
+        let mut archive = open_tar_counted(file_path, Some(progress.clone()))?;
         for entry in archive.entries()? {
             let entry = entry?;
+            progress.entry();
             let h = entry.header();
             let full = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
             let is_dir = h.entry_type().is_dir();
@@ -337,14 +440,15 @@ pub async fn contents(State(app): State<AppRef>, ctx: Ctx) -> Response {
     let result = if ext == ".zip" {
         zip_contents(&app, &file_path, &sub_path, "zip-contents", zip_all_entries, "zip-all-entries-v1").await
     } else if ext == ".rar" {
-        zip_contents(&app, &file_path, &sub_path, "rar-contents", rar_all_entries, "rar-all-entries-v1").await
+        zip_contents(&app, &file_path, &sub_path, "rar-contents", rar_entries, "rar-all-entries-v1").await
     } else {
         let key = app.cache.generate_key(&file_path, "tar-contents", &sub_path);
         if let Some(v @ Value::Array(_)) = app.cache.get("archive-contents", &key, Some(&file_path)) {
             return crate::app::json(&v);
         }
-        let (fp, sp) = (file_path.clone(), sub_path.clone());
-        match tokio::task::spawn_blocking(move || tar_level(&fp, &sp)).await {
+        let listing = Listing::start(&app.archives, &file_path);
+        let (fp, sp, progress) = (file_path.clone(), sub_path.clone(), listing.progress.clone());
+        match tokio::task::spawn_blocking(move || tar_level(&fp, &sp, progress)).await {
             Ok(Ok(items)) => {
                 app.cache.set("archive-contents", &key, &Value::Array(items.clone()), Some(&file_path));
                 Ok(items)
@@ -360,6 +464,23 @@ pub async fn contents(State(app): State<AppRef>, ctx: Ctx) -> Response {
             text(500, format!("Archive reading error: {}", e))
         }
     }
+}
+
+// GET /api/archive-progress: how far a running /archive-contents listing has got
+pub async fn progress(State(app): State<AppRef>, ctx: Ctx) -> Response {
+    let Some(requested) = ctx.q_nonempty("path") else {
+        return text(400, "File path is required");
+    };
+    let base = app.base_dir();
+    let file_path = jsutil::join(&[&base, requested]);
+    if !file_path.starts_with(&base) {
+        return text(403, "Forbidden");
+    }
+    let running = app.archives.listing.lock().unwrap().get(&file_path).cloned();
+    crate::app::json(&match running {
+        Some(p) => p.to_json(),
+        None => json!({ "active": false, "entries": 0, "total": null, "bytes": 0, "size": null }),
+    })
 }
 
 // ---------------------------------------------------------------------------------------------

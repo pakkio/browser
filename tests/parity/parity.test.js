@@ -321,6 +321,12 @@ describeIf('Rust server parity with the Node server', () => {
       await same(a => a.get('/archive-file?archive=archive.zip&file=nope.txt'), { body: false });
     });
 
+    test('archive listing progress', async () => {
+      await same(a => a.get('/api/archive-progress?path=archive.zip'));
+      await same(a => a.get('/api/archive-progress'));
+      await same(a => a.get('/api/archive-progress?path=..%2F..%2Fx.zip'));
+    });
+
     test('files from archives: text, typed, hex dump', async () => {
       await same(a => a.get('/archive-file?archive=archive.zip&file=dir%2Finner.txt'));
       await same(a => a.get('/archive-file?archive=archive.zip&file=dir%2Fimg.png'));
