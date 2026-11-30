@@ -270,24 +270,9 @@ function buildFixtures(root, { rarSample } = {}) {
     run(['-f', 'lavfi', '-i', 'testsrc=duration=3:size=160x120:rate=10', '-c:v', 'mpeg4', path.join(root, 'old.avi')]);
     // The clip again with three chapter markers (the last one without a title)
     const meta = path.join(root, 'chapters.ffmeta');
-    fs.writeFileSync(meta, ';FFMETADATA1
-[CHAPTER]
-TIMEBASE=1/1000
-START=0
-END=1000
-title=Opening
-'
-      + '[CHAPTER]
-TIMEBASE=1/1000
-START=1000
-END=2250
-title=Middle part
-'
-      + '[CHAPTER]
-TIMEBASE=1/1000
-START=2250
-END=3000
-');
+    fs.writeFileSync(meta, ';FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=Opening\n'
+      + '[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=2250\ntitle=Middle part\n'
+      + '[CHAPTER]\nTIMEBASE=1/1000\nSTART=2250\nEND=3000\n');
     run(['-i', path.join(root, 'clip.mp4'), '-i', meta, '-map_metadata', '1', '-map_chapters', '1', '-c', 'copy',
       path.join(root, 'chapters.mkv')]);
     fs.rmSync(meta);
