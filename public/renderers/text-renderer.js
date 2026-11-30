@@ -6,6 +6,7 @@ class TextRenderer {
         this.linesPerPage = 50;
         this.doublePageMode = true;
         this.coverMode = true;
+        this.toc = null;
     }
 
     // Map file extensions to highlight.js language identifiers
@@ -105,6 +106,10 @@ class TextRenderer {
             document.removeEventListener('keydown', this.handleKeyDown);
             this.handleKeyDown = null;
         }
+        if (this.toc) {
+            this.toc.destroy();
+            this.toc = null;
+        }
     }
 
     async render(filePath, fileName, contentCode, contentOther, options = {}) {
@@ -198,6 +203,7 @@ class TextRenderer {
         textContainer.addEventListener('mouseleave', () => controls.style.opacity = '0');
 
         controls.innerHTML = `
+            <button id="text-toc-toggle" title="Table of contents (T)">☰ Contents</button>
             <button id="text-prev">Previous</button>
             <span id="text-page-info" style="margin: 0 10px; color: white;"></span>
             <button id="text-next">Next</button>
@@ -464,6 +470,76 @@ class TextRenderer {
             }
         };
 
+        // T: headings found in the text, in a side panel; a click opens the page and scrolls to the line
+        const headings = extractTextHeadings(text, extension);
+        const tocBtn = controls.querySelector('#text-toc-toggle');
+        if (headings.length > 0) {
+            this.toc = new TocPanel(textContainer, headings, (index) => goToLine(headings[index].line));
+        } else {
+            tocBtn.disabled = true;
+            tocBtn.style.opacity = '0.5';
+            tocBtn.title = 'No headings found in this file';
+        }
+
+        // Scroll a page so its nth line sits at the top: find where that line starts in the
+        // (possibly highlighted) text and measure it, since wrapped lines have uneven heights
+        const scrollPreToLine = (pre, lineInPage) => {
+            const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
+            let remaining = lineInPage;
+            let node;
+            while (remaining > 0 && (node = walker.nextNode())) {
+                let idx = -1;
+                while (remaining > 0 && (idx = node.data.indexOf('\n', idx + 1)) !== -1) remaining--;
+                if (remaining === 0) {
+                    let target = node;
+                    let offset = idx + 1;
+                    // The newline ends this text node: the line starts in the next one
+                    while (target && offset >= target.data.length) {
+                        target = walker.nextNode();
+                        offset = 0;
+                    }
+                    if (!target) return;
+                    const range = document.createRange();
+                    range.setStart(target, offset);
+                    range.setEnd(target, Math.min(offset + 1, target.data.length));
+                    const rect = range.getClientRects()[0] || range.getBoundingClientRect();
+                    pre.scrollTop += rect.top - pre.getBoundingClientRect().top - 20;
+                    return;
+                }
+            }
+            pre.scrollTop = 0;
+        };
+
+        const goToLine = (line) => {
+            let page = Math.floor(line / this.linesPerPage) + 1;
+            // Double page: start on the page that heads the spread holding this page
+            let onRight = false;
+            if (this.doublePageMode) {
+                const pairsWithPrev = this.coverMode
+                    ? page > 2 && page % 2 === 1 && page < this.pages.length
+                    : page % 2 === 0;
+                if (pairsWithPrev) {
+                    page -= 1;
+                    onRight = true;
+                }
+            }
+            showPage(page);
+            const pre = document.getElementById(onRight ? 'text-page-right' : 'text-page-left');
+            if (pre) scrollPreToLine(pre, line % this.linesPerPage);
+        };
+
+        const toggleToc = () => {
+            if (!this.toc) {
+                if (typeof showToast === 'function') showToast('No headings found in this file', 'info');
+                return;
+            }
+            const firstLine = (this.currentPage - 1) * this.linesPerPage;
+            let current = -1;
+            headings.forEach((h, i) => { if (h.line <= firstLine + this.linesPerPage - 1) current = i; });
+            this.toc.toggle(current);
+        };
+        tocBtn.addEventListener('click', toggleToc);
+
         prevBtn.addEventListener('click', navigatePrev);
         nextBtn.addEventListener('click', navigateNext);
         doublePageToggle.addEventListener('click', toggleDoublePageMode);
@@ -477,7 +553,14 @@ class TextRenderer {
 
         this.handleKeyDown = (e) => {
             if (e.target.tagName === 'INPUT') return;
-            if (e.key === 'ArrowLeft') {
+            if (e.key === 't' || e.key === 'T') {
+                if (e.ctrlKey || e.altKey || e.metaKey) return;
+                e.preventDefault();
+                toggleToc();
+            } else if (e.key === 'Escape' && this.toc && this.toc.isOpen) {
+                e.preventDefault();
+                this.toc.close();
+            } else if (e.key === 'ArrowLeft') {
                 e.preventDefault();
                 navigatePrev();
             } else if (e.key === 'ArrowRight') {

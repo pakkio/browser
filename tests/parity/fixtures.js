@@ -211,6 +211,13 @@ function buildFixtures(root, { rarSample } = {}) {
     { name: 'clip.mp4', data: deterministicBytes(500, 9), store: true },
   ]);
   w('comic.cbz', comic);
+  // Comic whose pages sit in one folder per chapter, all wrapped in a top folder
+  w('chapters.cbz', zipBuffer([
+    { name: 'Saga/Ch 2/001.jpg', data: pageJpeg(1, 1, 50), store: true },
+    { name: 'Saga/Ch 1/001.jpg', data: pageJpeg(2, 1, 50), store: true },
+    { name: 'Saga/Ch 1/002.jpg', data: pageJpeg(1, 2, 50), store: true },
+    { name: 'Saga/Ch 2/Part B/001.jpg', data: pageJpeg(2, 2, 50), store: true },
+  ]));
   w('zipped.cbr', comic); // a ZIP with a .cbr name
   w('broken.cbz', 'this is not a zip file at all');
   if (rarSample && fs.existsSync(rarSample)) {
@@ -261,6 +268,29 @@ function buildFixtures(root, { rarSample } = {}) {
     run(['-f', 'lavfi', '-i', 'testsrc=duration=3:size=160x120:rate=10', '-f', 'lavfi', '-i', 'sine=duration=3',
       '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-profile:v', 'main', '-g', '10', '-c:a', 'aac', '-shortest', path.join(root, 'clip.mp4')]);
     run(['-f', 'lavfi', '-i', 'testsrc=duration=3:size=160x120:rate=10', '-c:v', 'mpeg4', path.join(root, 'old.avi')]);
+    // The clip again with three chapter markers (the last one without a title)
+    const meta = path.join(root, 'chapters.ffmeta');
+    fs.writeFileSync(meta, ';FFMETADATA1
+[CHAPTER]
+TIMEBASE=1/1000
+START=0
+END=1000
+title=Opening
+'
+      + '[CHAPTER]
+TIMEBASE=1/1000
+START=1000
+END=2250
+title=Middle part
+'
+      + '[CHAPTER]
+TIMEBASE=1/1000
+START=2250
+END=3000
+');
+    run(['-i', path.join(root, 'clip.mp4'), '-i', meta, '-map_metadata', '1', '-map_chapters', '1', '-c', 'copy',
+      path.join(root, 'chapters.mkv')]);
+    fs.rmSync(meta);
   }
 
   setTimes(root);

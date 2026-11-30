@@ -60,6 +60,10 @@ function showShortcutHelpPopup() {
             <tr><td style="padding:4px 12px 4px 0;">f / Ctrl+F</td><td>Full screen</td></tr>
             <tr><td style="padding:4px 12px 4px 0;">Esc</td><td>Leave full screen / panel mode / ZIP preview</td></tr>
         </table>
+        <h3 style="margin:18px 0 0 0;color:#00aacc;font-size:1.05rem;">PDF, EPUB, text, comics &amp; video</h3>
+        <table style="width:100%;margin:8px 0 0 0;font-size:1rem;border-collapse:collapse;">
+            <tr><td style="padding:4px 12px 4px 0;">t</td><td>Table of contents: chapters, headings, comic folders or video chapters (click to jump)</td></tr>
+        </table>
         <button id="close-shortcut-help" style="position:absolute;top:12px;right:16px;background:#444;border:none;color:#fff;padding:4px 10px;border-radius:4px;cursor:pointer;font-size:1.1rem;">×</button>
         <div style="margin-top:18px;font-size:0.95rem;color:#aaa;">Press <b>Esc</b> or click outside to close</div>
     `;

@@ -417,6 +417,48 @@ pub async fn stream_info(State(app): State<AppRef>, ctx: Ctx) -> Response {
     json(&json!({ "duration": jnum(duration), "mode": mode, "mime": stream_mime(&info, mode) }))
 }
 
+/// Chapter markers of a video ({title, start, end} in seconds, rounded to the millisecond), from
+/// ffprobe. A video without chapters, or no ffprobe, gives an empty list.
+pub async fn read_chapters(file: &str) -> Vec<Value> {
+    let out = match run("ffprobe", &["-v", "quiet", "-print_format", "json", "-show_chapters", file], Duration::from_secs(60)).await {
+        Ok(o) if o.success() => o,
+        _ => return Vec::new(),
+    };
+    let Ok(parsed) = serde_json::from_slice::<Value>(&out.stdout) else {
+        return Vec::new();
+    };
+    let seconds = |v: &Value| {
+        let n = match v {
+            Value::String(s) => parse_float(s).unwrap_or(f64::NAN),
+            Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
+            _ => f64::NAN,
+        };
+        if n.is_finite() { jnum((n * 1000.0).round() / 1000.0) } else { json!(0) }
+    };
+    parsed["chapters"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    let title = c["tags"]["title"].as_str().map(str::trim).unwrap_or("");
+                    let title = if title.is_empty() { format!("Chapter {}", i + 1) } else { title.to_string() };
+                    json!({ "title": title, "start": seconds(&c["start_time"]), "end": seconds(&c["end_time"]) })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+// GET /api/video-chapters: the chapter list the player's table of contents shows (T)
+pub async fn chapters(State(app): State<AppRef>, ctx: Ctx) -> Response {
+    let file = match resolve_video(&app, &ctx) {
+        Ok(f) => f,
+        Err(r) => return r,
+    };
+    json(&json!({ "chapters": read_chapters(&file).await }))
+}
+
 // GET /api/video-codec-check
 pub async fn codec_check(State(app): State<AppRef>, ctx: Ctx) -> crate::app::ApiResult {
     let p = ctx.q_nonempty("path").ok_or_else(|| crate::app::ApiError::bad_request("File path is required"))?;

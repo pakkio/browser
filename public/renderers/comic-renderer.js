@@ -493,6 +493,11 @@ class ComicRenderer {
             document.removeEventListener('keydown', this.handleKeyDown);
             this.handleKeyDown = null;
         }
+        if (this.toc) {
+            this.toc.destroy();
+            this.toc = null;
+        }
+        this.pageNames = [];
         if (this.handleWheel) {
             document.removeEventListener('wheel', this.handleWheel);
             this.handleWheel = null;
@@ -549,6 +554,7 @@ class ComicRenderer {
             this.fileName = fileName; // Store filename for error messages
 
             const comicContainer = this.createComicContainer();
+            this.comicContainer = comicContainer;
             const { controls, pagesContainer } = this.createUIElements(comicContainer);
 
             contentOther.innerHTML = '';
@@ -626,6 +632,7 @@ class ComicRenderer {
         controls.className = 'comic-controls';
         controls.style.cssText = `display: flex; align-items: center; margin-bottom: 10px; flex-shrink: 0;`;
         controls.innerHTML = `
+            <button id="comic-toc-toggle" title="Table of contents (T)" style="margin-right: 10px;">☰ Contents</button>
             <button id="comic-prev">Previous</button>
             <span id="comic-page-info">Page 1</span>
             <button id="comic-next">Next</button>
@@ -926,6 +933,30 @@ class ComicRenderer {
         });
         
         fullscreenBtn.addEventListener('click', () => this.toggleFullscreen());
+        const tocBtn = controls.querySelector('#comic-toc-toggle');
+        if (tocBtn) tocBtn.addEventListener('click', () => this.toggleToc());
+    }
+
+    /**
+     * T: the archive's chapters (its folders) or, for a flat archive, its pages; a click opens
+     * that page. Built on first use from the page names /api/comic-info returned.
+     */
+    toggleToc() {
+        if (!this.toc) {
+            const entries = comicTocEntries(this.pageNames).map(e => ({ ...e, hint: `p. ${e.page}` }));
+            if (entries.length === 0 || !this.comicContainer) {
+                if (typeof showToast === 'function') showToast('No contents for this archive', 'info');
+                return;
+            }
+            this.tocEntries = entries;
+            this.toc = new TocPanel(this.comicContainer, entries, (index) => {
+                if (this.panelMode) this.exitPanelMode();
+                this.loadPage(this.tocEntries[index].page);
+            });
+        }
+        let current = -1;
+        this.tocEntries.forEach((e, i) => { if (e.page <= this.currentPage) current = i; });
+        this.toc.toggle(current);
     }
 
     setupKeyboardNavigation() {
@@ -967,9 +998,17 @@ class ComicRenderer {
                     e.preventDefault();
                     this.toggleFullscreen();
                     break;
+                case 't':
+                case 'T':
+                    if (e.ctrlKey || e.altKey || e.metaKey) break;
+                    e.preventDefault();
+                    this.toggleToc();
+                    break;
                 case 'Escape':
                     e.preventDefault();
-                    if (this.isFullscreen) {
+                    if (this.toc && this.toc.isOpen) {
+                        this.toc.close();
+                    } else if (this.isFullscreen) {
                         this.exitFullscreen();
                     } else if (this.panelMode) {
                         this.exitPanelMode();
@@ -1090,6 +1129,7 @@ class ComicRenderer {
             }
             
             this.totalPages = info.pages;
+            this.pageNames = Array.isArray(info.names) ? info.names : [];
             this.updatePageInfo();
             
             const statusElement = document.querySelector('#comic-status');

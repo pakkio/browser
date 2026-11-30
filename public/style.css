@@ -1035,6 +1035,71 @@ audio, video {
     .epub-container:hover .epub-controls { opacity: 1; }
 }
 
+/* Contents side panel of the EPUB and text readers (renderers/toc-panel.js, T key) */
+.toc-panel {
+    position: absolute;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: min(320px, 85%);
+    display: none;
+    flex-direction: column;
+    background: rgba(25, 25, 25, 0.96);
+    backdrop-filter: blur(10px);
+    border-right: 1px solid rgba(255, 255, 255, 0.2);
+    box-shadow: 4px 0 15px rgba(0, 0, 0, 0.35);
+    color: #fff;
+    font-family: system-ui, sans-serif;
+    font-size: 14px;
+    z-index: 20;
+}
+.toc-panel.open { display: flex; }
+.toc-panel-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 12px;
+    font-weight: bold;
+    font-size: 15px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.15);
+}
+.toc-panel-close {
+    background: none;
+    border: none;
+    color: #fff;
+    font-size: 16px;
+    cursor: pointer;
+}
+.toc-panel-filter {
+    margin: 8px 12px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    background: rgba(255, 255, 255, 0.08);
+    color: #fff;
+}
+.toc-panel-list {
+    list-style: none;
+    margin: 0;
+    padding: 0 0 12px;
+    overflow-y: auto;
+    flex: 1;
+}
+.toc-panel-item {
+    display: flex;
+    gap: 8px;
+    padding: 7px 12px;
+    cursor: pointer;
+    white-space: nowrap;
+    border-left: 3px solid transparent;
+    color: #e0e0e0;
+}
+.toc-panel-item[hidden] { display: none; }
+.toc-panel-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.toc-panel-hint { flex-shrink: 0; color: #999; font-size: 12px; font-variant-numeric: tabular-nums; }
+.toc-panel-item:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+.toc-panel-item.current { border-left-color: #4ecdc4; color: #4ecdc4; background: rgba(78, 205, 196, 0.08); }
+
 .epub-fullscreen-overlay {
     position: fixed;
     inset: 0;

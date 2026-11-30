@@ -4,6 +4,7 @@ const {
   serveVideoTranscode,
   serveVideoStream,
   serveVideoStreamInfo,
+  serveVideoChapters,
   serveSubtitle,
   serveVideoThumbnail,
 } = require('../lib/file-handlers');
@@ -27,6 +28,7 @@ router.get('/video-transcode', previewLimiter, asyncHandler(serveVideoTranscode)
 // Seekable streaming without storing transcoded copies
 router.get('/video-stream', asyncHandler(serveVideoStream));
 router.get('/api/video-stream-info', previewLimiter, asyncHandler(serveVideoStreamInfo));
+router.get('/api/video-chapters', previewLimiter, asyncHandler(serveVideoChapters));
 
 // Subtitles
 router.get('/subtitle', asyncHandler(serveSubtitle));

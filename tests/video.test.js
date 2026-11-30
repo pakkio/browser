@@ -41,6 +41,40 @@ describe('Video Transcoding Tests', () => {
     jest.clearAllMocks();
   });
 
+  describe('GET /api/video-chapters', () => {
+    const { execFile } = require('child_process');
+
+    test('lists chapter markers with titles and rounded times', async () => {
+      execFile.mockImplementation((cmd, args, opts, cb) => cb(null, JSON.stringify({
+        chapters: [
+          { start_time: '0.000000', end_time: '61.5004', tags: { title: ' Opening ' } },
+          { start_time: '61.500400', end_time: '120.000000', tags: {} },
+        ],
+      })));
+      const res = await request(app).get('/api/video-chapters?path=test.avi').expect(200);
+      expect(res.body).toEqual({ chapters: [
+        { title: 'Opening', start: 0, end: 61.5 },
+        { title: 'Chapter 2', start: 61.5, end: 120 },
+      ] });
+      expect(execFile.mock.calls[0][0]).toBe('ffprobe');
+      expect(execFile.mock.calls[0][1]).toContain('-show_chapters');
+    });
+
+    test('gives an empty list when ffprobe fails or prints nonsense', async () => {
+      execFile.mockImplementation((cmd, args, opts, cb) => cb(new Error('not found'), ''));
+      expect((await request(app).get('/api/video-chapters?path=test.avi')).body).toEqual({ chapters: [] });
+      execFile.mockImplementation((cmd, args, opts, cb) => cb(null, 'not json'));
+      expect((await request(app).get('/api/video-chapters?path=test.avi')).body).toEqual({ chapters: [] });
+    });
+
+    test('validates the path like the other video endpoints', async () => {
+      expect((await request(app).get('/api/video-chapters')).status).toBe(400);
+      expect((await request(app).get('/api/video-chapters?path=../../../etc/passwd')).status).toBe(403);
+      expect((await request(app).get('/api/video-chapters?path=notes.txt')).status).toBe(400);
+      expect((await request(app).get('/api/video-chapters?path=missing.mp4')).status).toBe(404);
+    });
+  });
+
   describe('GET /video-transcode', () => {
     test('should require file path parameter', async () => {
       const response = await request(app)

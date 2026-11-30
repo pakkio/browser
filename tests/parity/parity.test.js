@@ -378,6 +378,7 @@ describeIf('Rust server parity with the Node server', () => {
   describe('comics', () => {
     test('page counts', async () => {
       await same(a => a.get('/api/comic-info?path=comic.cbz'));
+      await same(a => a.get('/api/comic-info?path=chapters.cbz'));
       await same(a => a.get('/api/comic-info?path=zipped.cbr'));
       await same(a => a.get('/api/comic-info?path=broken.cbz'));
       await same(a => a.get('/api/comic-info?path=hello.txt'));
@@ -497,6 +498,15 @@ describeIf('Rust server parity with the Node server', () => {
       await same(a => a.get('/api/video-codec-check?path=old.avi'));
       await same(a => a.get('/api/video-stream-info?path=clip.mp4'));
       await same(a => a.get('/api/video-stream-info?path=old.avi'));
+    });
+
+    test('chapter lists', async () => {
+      await same(a => a.get('/api/video-chapters'));
+      await same(a => a.get('/api/video-chapters?path=hello.txt'));
+      await same(a => a.get('/api/video-chapters?path=missing.mp4'));
+      if (!ifVideo()) return;
+      await same(a => a.get('/api/video-chapters?path=clip.mp4'));
+      await same(a => a.get('/api/video-chapters?path=chapters.mkv'));
     });
 
     test('streams start with the same headers', async () => {

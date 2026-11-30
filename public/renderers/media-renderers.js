@@ -97,6 +97,57 @@ class VideoRenderer {
         this.handleFullscreenChange = null;
         this.bookmarks = []; // Store bookmarks for current video
         this.stream = null; // MseStream while a transcoded video plays
+        this.toc = null; // chapter list (T)
+        this.chapters = null;
+    }
+
+    /**
+     * T: the video's chapter markers in a side panel; a click seeks there. The list is read
+     * (ffprobe, on the server) the first time the panel opens.
+     */
+    async toggleChapters() {
+        const video = this.currentVideo;
+        if (!video) return;
+        if (this.toc) {
+            this.toc.toggle(this.currentChapterIndex());
+            return;
+        }
+        if (this.chapters === null) {
+            this.chapters = [];
+            if (!this.currentFilePath.includes('||')) {
+                try {
+                    const res = await fetch(`/api/video-chapters?path=${encodeURIComponent(this.currentFilePath)}`);
+                    if (res.ok) this.chapters = (await res.json()).chapters || [];
+                } catch (e) {
+                    window.logger.warn('Could not read video chapters:', e);
+                }
+            }
+            if (video !== this.currentVideo) return; // another file was opened meanwhile
+        }
+        if (this.chapters.length === 0) {
+            if (typeof showToast === 'function') showToast('This video has no chapters', 'info');
+            return;
+        }
+        // A video in native full screen hides everything else: come back to the page to show the list
+        if (document.fullscreenElement === video && document.exitFullscreen) {
+            await document.exitFullscreen().catch(() => {});
+        }
+        const host = video.parentElement;
+        if (!host) return;
+        if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
+        const entries = this.chapters.map(c => ({ title: c.title, level: 1, hint: formatTocTime(c.start) }));
+        this.toc = new TocPanel(host, entries, (index) => {
+            const target = this.chapters[index];
+            if (target && this.currentVideo) this.currentVideo.currentTime = target.start;
+        });
+        this.toc.open(this.currentChapterIndex());
+    }
+
+    currentChapterIndex() {
+        const t = this.currentVideo ? this.currentVideo.currentTime : 0;
+        let current = -1;
+        (this.chapters || []).forEach((c, i) => { if (c.start <= t + 0.5) current = i; });
+        return current;
     }
 
     async render(filePath, fileName, contentCode, contentOther, options = {}) {
@@ -497,6 +548,12 @@ class VideoRenderer {
                 e.preventDefault();
                 e.stopPropagation();
                 this.toggleFullscreen(this.currentVideo);
+            } else if ((e.key === 't' || e.key === 'T') && !e.ctrlKey && !e.altKey && !e.metaKey) {
+                e.preventDefault();
+                this.toggleChapters();
+            } else if (e.key === 'Escape' && this.toc && this.toc.isOpen) {
+                e.preventDefault();
+                this.toc.close();
             } else if (e.key === 'Escape') {
                 // Exit fullscreen and/or stop media
                 e.preventDefault();
@@ -1638,6 +1695,11 @@ class VideoRenderer {
             this.stream.destroy();
             this.stream = null;
         }
+        if (this.toc) {
+            this.toc.destroy();
+            this.toc = null;
+        }
+        this.chapters = null;
         if (this.handleKeyDown) {
             document.removeEventListener('keydown', this.handleKeyDown);
             // Also remove from video element if it exists

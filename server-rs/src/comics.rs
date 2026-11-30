@@ -445,6 +445,14 @@ pub async fn preview_for(app: &App, file_path: &str, page: i64) -> Response {
     }
 }
 
+/// The archive entry each page comes from, in page order (a PDF inside the archive repeats its
+/// name once per page). The reader's table of contents groups pages by their folders.
+pub fn page_entry_names(list: &[Value]) -> Vec<String> {
+    list.iter()
+        .map(|v| v.as_str().or_else(|| v.get("file").and_then(Value::as_str)).unwrap_or("").to_string())
+        .collect()
+}
+
 /// Answer a page-count request for a comic at `file_path` (already validated).
 pub async fn info_for(app: &App, file_path: &str) -> Response {
     if !Path::new(file_path).exists() {
@@ -461,7 +469,7 @@ pub async fn info_for(app: &App, file_path: &str) -> Response {
         Ok(r) => r,
     };
     match result {
-        Ok(list) => json_resp(&json!({ "pages": list.len(), "format": ext[1..].to_uppercase() })),
+        Ok(list) => json_resp(&json!({ "pages": list.len(), "format": ext[1..].to_uppercase(), "names": page_entry_names(&list) })),
         Err(e) => {
             crate::error!(" ❌ Comic info error: {}", e);
             if is_corruption(&e) {
@@ -469,7 +477,7 @@ pub async fn info_for(app: &App, file_path: &str) -> Response {
                     let fp = file_path.to_string();
                     return match tokio::time::timeout(timeout, tokio::task::spawn_blocking(move || zip_page_names(&fp))).await {
                         Err(_) => timed_out(),
-                        Ok(Ok(Ok(names))) => json_resp(&json!({ "pages": names.len(), "format": "CBR (ZIP)" })),
+                        Ok(Ok(Ok(names))) => json_resp(&json!({ "pages": names.len(), "format": "CBR (ZIP)", "names": names })),
                         _ => text(422, "Archive file is corrupted and cannot be processed"),
                     };
                 }
@@ -591,6 +599,12 @@ mod tests {
         assert!(is_page_name("x.pdf"));
         assert!(!is_page_name("x.txt"));
         assert!(is_cbr_media("clip.MKV"));
+    }
+
+    #[test]
+    fn page_entry_names_reads_strings_and_objects() {
+        let list = vec![json!("a/1.jpg"), json!({ "file": "b/2.png", "type": "image" }), json!({ "file": "c.pdf", "pdfPage": 3 })];
+        assert_eq!(page_entry_names(&list), vec!["a/1.jpg", "b/2.png", "c.pdf"]);
     }
 
     #[test]

@@ -39,6 +39,7 @@ class EpubRenderer {
         this.onScroll = null;
         this.saveTimer = null;
         this.pendingPosition = null;
+        this.toc = null;
         window.logger.info(`[EPUB Debug] Creating EpubRenderer instance: ${this.instanceId}`);
     }
 
@@ -59,6 +60,10 @@ class EpubRenderer {
         this.scrollTarget = null;
         this.onScroll = null;
         this.flushPosition();
+        if (this.toc) {
+            this.toc.destroy();
+            this.toc = null;
+        }
         if (this.onFullscreenChange) {
             document.removeEventListener('fullscreenchange', this.onFullscreenChange);
             this.onFullscreenChange = null;
@@ -193,6 +198,7 @@ class EpubRenderer {
             const controls = document.createElement('div');
             controls.className = 'epub-controls';
             controls.innerHTML = `
+                <button id="epub-toc-toggle" title="Table of contents (T)">☰ Contents</button>
                 <button id="epub-prev">‹ Previous</button>
                 <select id="epub-chapter-select"></select>
                 <button id="epub-next">Next ›</button>
@@ -439,6 +445,51 @@ class EpubRenderer {
                 this.savePosition();
             };
 
+            // T: chapter list in a side panel, with the headings inside each chapter (many books keep
+            // several chapters in one file); a click opens the chapter and scrolls to the heading
+            const tocEntries = [];
+            const parser = new DOMParser();
+            epubData.chapters.forEach((chapter, index) => {
+                const chapterTitle = chapter.title || `Chapter ${index + 1}`;
+                tocEntries.push({ title: chapterTitle, level: 1, chapter: index, heading: -1 });
+                const doc = parser.parseFromString(processContent(chapter.content || ''), 'text/html');
+                doc.querySelectorAll('h1, h2, h3').forEach((h, n) => {
+                    const title = h.textContent.replace(/\s+/g, ' ').trim();
+                    if (!title || title.length > 120) return;
+                    // The first heading usually repeats the chapter's own title
+                    if (n === 0 && title.toLowerCase() === chapterTitle.toLowerCase()) return;
+                    tocEntries.push({ title, level: Number(h.tagName[1]) + 1, chapter: index, heading: n });
+                });
+            });
+            // Shift heading levels so the shallowest one used sits right under its chapter
+            const shallowest = tocEntries.reduce((min, e) => (e.heading >= 0 ? Math.min(min, e.level) : min), Infinity);
+            tocEntries.forEach(e => { if (e.heading >= 0) e.level -= shallowest - 2; });
+
+            this.toc = new TocPanel(epubContainer, tocEntries, (index) => {
+                const entry = tocEntries[index];
+                showChapter(entry.chapter);
+                if (entry.heading < 0) return;
+                // The page starts with its own chapter banner (an h3): headings of the text follow it
+                const target = contentArea.querySelectorAll('h1, h2, h3')[entry.heading + 1];
+                if (target) {
+                    contentArea.scrollTop += target.getBoundingClientRect().top - contentArea.getBoundingClientRect().top - 10;
+                }
+            });
+            const toggleToc = () => {
+                // Highlight the last entry at or above the top of the page being read
+                let current = -1;
+                const top = contentArea.getBoundingClientRect().top + 20;
+                const headings = contentArea.querySelectorAll('h1, h2, h3');
+                tocEntries.forEach((e, i) => {
+                    if (e.chapter !== this.currentChapter) return;
+                    if (e.heading < 0) { current = i; return; }
+                    const h = headings[e.heading + 1];
+                    if (h && h.getBoundingClientRect().top <= top) current = i;
+                });
+                this.toc.toggle(current);
+            };
+            controls.querySelector('#epub-toc-toggle').addEventListener('click', toggleToc);
+
             const navigatePrev = () => showChapter(this.currentChapter - 1);
             const navigateNext = () => showChapter(this.currentChapter + 1);
             // . / , step through the text a screen at a time (the "panel" of a book), rolling over chapters
@@ -495,6 +546,11 @@ class EpubRenderer {
                         e.preventDefault();
                         stepScreen(-1);
                         break;
+                    case 't':
+                    case 'T':
+                        e.preventDefault();
+                        toggleToc();
+                        break;
                     case 'z':
                     case 'Z':
                         // z: focus view (side panels hidden, browser full screen), like the video player
@@ -548,7 +604,10 @@ class EpubRenderer {
                         break;
                     }
                     case 'Escape':
-                        if (this.isFullscreen) {
+                        if (this.toc && this.toc.isOpen) {
+                            e.preventDefault();
+                            this.toc.close();
+                        } else if (this.isFullscreen) {
                             e.preventDefault();
                             this.exitFullscreen();
                         }

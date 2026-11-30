@@ -205,6 +205,7 @@ pub fn build_router(state: AppRef) -> Router {
         .route("/video-transcode", limited(get(media::video::transcode), &media_preview))
         .route("/video-stream", get(media::video::stream))
         .route("/api/video-stream-info", limited(get(media::video::stream_info), &media_preview))
+        .route("/api/video-chapters", limited(get(media::video::chapters), &media_preview))
         .route("/subtitle", get(media::video::subtitle))
         .route("/video-thumbnail", limited(get(media::video::thumbnail), &media_preview))
         .route("/api/video-codec-check", get(media::video::codec_check))
