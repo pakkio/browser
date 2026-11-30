@@ -69,7 +69,7 @@ class DocxRenderer {
                 font-family: Arial, sans-serif;
                 line-height: 1.6;
                 max-width: 100%;
-                height: 70vh;
+                height: 100%;
                 overflow-y: auto;
             `;
             
@@ -458,7 +458,7 @@ class ArchiveRenderer {
             border-radius: 8px;
             font-family: Arial, sans-serif;
             max-width: 100%;
-            height: 85vh;
+            height: 100%;
             display: flex;
             flex-direction: column;
             overflow: hidden;

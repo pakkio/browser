@@ -98,7 +98,7 @@ class ImageRenderer {
 
             img.style.cssText = `
                 max-width: 100%;
-                max-height: 80vh;
+                max-height: 100vh;
                 object-fit: contain;
                 border-radius: 8px;
                 box-shadow: 0 4px 12px rgba(0,0,0,0.3);
@@ -399,7 +399,7 @@ class ImageRenderer {
             if (img) {
                 img.style.cssText = `
                     max-width: 100%;
-                    max-height: 80vh;
+                    max-height: 100vh;
                     object-fit: contain;
                     border-radius: 8px;
                     box-shadow: 0 4px 12px rgba(0,0,0,0.3);

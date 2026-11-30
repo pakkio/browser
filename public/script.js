@@ -1315,12 +1315,16 @@ function initializeFileExplorer() {
                             li.setAttribute('data-type', 'text');
                         }
                         
-                        li.addEventListener('click', (e) => {
+                        // Middle click opens a preview: the list and details panels stay visible.
+                        // A plain click opens the file full page.
+                        li.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
+                        const openFromList = (e, preview) => {
                             // Check if clicked on annotation button
                             if (e.target.closest('.annotation-btn')) {
                                 return; // Don't select file if annotation button was clicked
                             }
-                            
+                            setWingsHidden(!preview);
+
                             const filePath = path ? `${path}/${file.name}` : file.name;
 const videoExtensions = ['mp4', 'avi', 'mov', 'mkv', 'webm', 'mpg', 'mpeg', 'wmv', 'm4v', 'flv', '3gp', 'ts', 'mts', 'm2ts'];
                              const ext = file.name.split('.').pop().toLowerCase();
@@ -1329,7 +1333,9 @@ const videoExtensions = ['mp4', 'avi', 'mov', 'mkv', 'webm', 'mpg', 'mpeg', 'wmv
                              selectFile(index, filePath, file.name, options);
                              showContent(path, file.name, options);
                              updateDetails(file);
-                        });
+                        };
+                        li.addEventListener('click', (e) => openFromList(e, false));
+                        li.addEventListener('auxclick', (e) => { if (e.button === 1) openFromList(e, true); });
 
                         // Add context menu for files
                         li.addEventListener('contextmenu', (e) => {
@@ -1824,22 +1830,42 @@ const videoExtensions = ['mp4', 'avi', 'mov', 'mkv', 'webm', 'mpg', 'mpeg', 'wmv
 
     // Focus mode: 'H' or 'Z' (or the corner button) hides the file list and details panel
     // ("wings") so the content fills the window. Works with any open file type.
-    const WINGS_KEY = 'browser.wingsHidden';
-    function setWingsHidden(hidden) {
-        document.body.classList.toggle('wings-hidden', hidden);
-        wingsToggleBtn.textContent = hidden ? '⇥' : '⇤';
-        wingsToggleBtn.title = hidden ? 'Show side panels (H / Z)' : 'Hide side panels (H / Z)';
-        try { localStorage.setItem(WINGS_KEY, hidden ? '1' : '0'); } catch (e) { /* storage unavailable */ }
+    // Both panels start hidden: L shows the file list, R shows the details panel, H / Z toggle both.
+    let leftHidden = true;
+    let rightHidden = true;
+    function applyPanels() {
+        document.body.classList.toggle('left-hidden', leftHidden);
+        document.body.classList.toggle('right-hidden', rightHidden);
+        document.body.classList.toggle('wings-hidden', leftHidden && rightHidden);
+        const allHidden = leftHidden && rightHidden;
+        wingsToggleBtn.textContent = allHidden ? '⇥' : '⇤';
+        wingsToggleBtn.title = allHidden ? 'Show side panels (H / Z)' : 'Hide side panels (H / Z)';
         window.dispatchEvent(new Event('wings-changed'));
+    }
+    function setWingsHidden(hidden) {
+        leftHidden = hidden;
+        rightHidden = hidden;
+        applyPanels();
     }
     const wingsToggleBtn = document.createElement('button');
     wingsToggleBtn.id = 'wings-toggle';
     wingsToggleBtn.className = 'wings-toggle';
-    wingsToggleBtn.addEventListener('click', () => setWingsHidden(!document.body.classList.contains('wings-hidden')));
+    wingsToggleBtn.addEventListener('click', () => setWingsHidden(!(leftHidden && rightHidden)));
     document.body.appendChild(wingsToggleBtn);
-    let wingsInitiallyHidden = false;
-    try { wingsInitiallyHidden = localStorage.getItem(WINGS_KEY) === '1'; } catch (e) { /* storage unavailable */ }
-    setWingsHidden(wingsInitiallyHidden);
+    applyPanels();
+
+    // Capture phase so renderer and file-list key handlers cannot swallow it
+    document.addEventListener('keydown', (event) => {
+        if (event.key !== 'l' && event.key !== 'L' && event.key !== 'r' && event.key !== 'R') return;
+        if (event.ctrlKey || event.altKey || event.metaKey) return;
+        const tag = event.target && event.target.tagName;
+        if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || (event.target && event.target.isContentEditable)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.key.toLowerCase() === 'l') leftHidden = !leftHidden;
+        else rightHidden = !rightHidden;
+        applyPanels();
+    }, true);
 
     // ?help=shortcuts / ?help=readme (from the Explorer menu and tray icon) opens the help on load
     const helpParam = new URLSearchParams(window.location.search).get('help');
@@ -1873,7 +1899,7 @@ const videoExtensions = ['mp4', 'avi', 'mov', 'mkv', 'webm', 'mpg', 'mpeg', 'wmv
         const tag = event.target && event.target.tagName;
         if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || (event.target && event.target.isContentEditable)) return;
         event.preventDefault();
-        setWingsHidden(!document.body.classList.contains('wings-hidden'));
+        setWingsHidden(!(leftHidden && rightHidden));
     }, true);
 
     // Full screen: 'F' (or the corner button) toggles browser full screen for the whole page.
@@ -1916,7 +1942,7 @@ const videoExtensions = ['mp4', 'avi', 'mov', 'mkv', 'webm', 'mpg', 'mpeg', 'wmv
             toggleFullscreen();
         } else if (event.key === 'z' || event.key === 'Z') {
             event.preventDefault();
-            setWingsHidden(!document.body.classList.contains('wings-hidden'));
+            setWingsHidden(!(leftHidden && rightHidden));
         }
     });
     

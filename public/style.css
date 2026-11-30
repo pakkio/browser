@@ -2251,18 +2251,30 @@ audio, video {
 }
 
 /* Focus mode ("no wings"): hide the file list and details panel so content fills the window */
+body.left-hidden .browser,
 body.wings-hidden .browser,
+body.right-hidden .right-panel,
 body.wings-hidden .right-panel {
     display: none;
 }
 
-body.wings-hidden .content-viewer {
-    padding: 6px;
+/* Opened files fill the whole page, edge to edge */
+.content-viewer {
+    padding: 0;
 }
 
-body.wings-hidden .archive-container,
-body.wings-hidden .archive-preview-container {
-    height: calc(100vh - 16px) !important;
+.archive-container,
+.archive-preview-container {
+    height: 100% !important;
+    border-radius: 0 !important;
+    border: 0 !important;
+}
+
+.notebook-container {
+    height: 100%;
+    max-height: none;
+    border-radius: 0;
+    border: 0;
 }
 
 .wings-toggle {
