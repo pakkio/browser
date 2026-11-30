@@ -445,6 +445,25 @@ class EpubRenderer {
                 this.savePosition();
             };
 
+            // Links inside the book (its own contents page, cross references) name a chapter file:
+            // open that chapter instead of letting the browser load the file name as a page URL
+            const onBookLink = (e) => {
+                const a = e.target.closest && e.target.closest('a[href]');
+                if (!a) return;
+                const href = a.getAttribute('href');
+                if (/^(?:[a-z][a-z0-9+.-]*:|\/|#)/i.test(href)) return;
+                e.preventDefault();
+                const [file, anchor] = decodeURIComponent(href).split('#');
+                const base = f => f.split('/').pop();
+                const target = epubData.chapters.findIndex(c => c.href && base(c.href) === base(file));
+                if (target < 0) return;
+                showChapter(target);
+                const el = anchor && contentArea.querySelector(`[id="${CSS.escape(anchor)}"]`);
+                if (el) contentArea.scrollTop += el.getBoundingClientRect().top - contentArea.getBoundingClientRect().top - 10;
+            };
+            contentArea.addEventListener('click', onBookLink);
+            if (contentArea2) contentArea2.addEventListener('click', onBookLink);
+
             // T: chapter list in a side panel, with the headings inside each chapter (many books keep
             // several chapters in one file); a click opens the chapter and scrolls to the heading
             const tocEntries = [];

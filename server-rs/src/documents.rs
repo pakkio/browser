@@ -299,7 +299,7 @@ fn extract_epub(full: &str) -> Result<Value, String> {
             .or_else(|| rx!(r"(?i)<h[1-6][^>]*>([^<]+)</h[1-6]>").captures(content))
             .map(|c| c[1].trim().to_string())
             .unwrap_or_else(|| format!("Chapter {}", chapters.len() + 1));
-        chapters.push(json!({ "title": title, "content": clean_chapter(content) }));
+        chapters.push(json!({ "title": title, "href": href, "content": clean_chapter(content) }));
     }
     if chapters.is_empty() {
         return Err("No readable chapters found".into());
