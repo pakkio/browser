@@ -160,7 +160,12 @@ class DebugConsole {
             progressText.textContent = `⏳ ${message}`;
             progressPercentage.textContent = `${percentage}%`;
             progressFill.style.width = `${percentage}%`;
-            progressContainer.style.display = 'flex';
+            // A load that finishes within a moment never shows the popup, so it does not flash
+            clearTimeout(this.progressHideTimer);
+            clearTimeout(this.progressShowTimer);
+            if (progressContainer.style.display !== 'flex') {
+                this.progressShowTimer = setTimeout(() => { progressContainer.style.display = 'flex'; }, 400);
+            }
         }
     }
 
@@ -178,9 +183,10 @@ class DebugConsole {
 
     hideProgressOverlay() {
         const progressContainer = document.getElementById('progress-container');
-        if (progressContainer) {
+        clearTimeout(this.progressShowTimer);
+        if (progressContainer && progressContainer.style.display === 'flex') {
             // Small delay to show completion before hiding
-            setTimeout(() => {
+            this.progressHideTimer = setTimeout(() => {
                 progressContainer.style.display = 'none';
             }, 500);
         }
