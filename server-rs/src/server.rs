@@ -24,6 +24,7 @@ Serves FOLDER (default: the current directory) on http://localhost:PORT.
 Environment (also read from .env next to the program, ../.env and
 %LOCALAPPDATA%\\FileBrowser\\.env):
   PORT                 port to listen on (default 3000)
+  ACCESS_PASSWORD      shared password (HTTP Basic, any user name); unset = no password
   AUTH                 TRUE to require Google sign-in (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, BASE_URL)
   SESSION_SECRET       key for session cookies (required when NODE_ENV=production)
   AI_PROVIDER          lmstudio | openrouter | opencodego (LMSTUDIO_URL, OPENROUTER_API_KEY, OPENCODEGO_API_KEY)
@@ -250,6 +251,7 @@ pub fn build_router(state: AppRef) -> Router {
         .layer(from_fn_with_state(state.clone(), serve_static))
         .layer(from_fn_with_state(state.clone(), session::middleware))
         .layer(from_fn(security::helmet))
+        .layer(from_fn(security::access_password))
         .with_state(state)
 }
 

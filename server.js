@@ -58,6 +58,21 @@ process.on('unhandledRejection', (reason) => {
   logger.error('UNHANDLED PROMISE REJECTION:', { reason: reason?.message || reason, stack: reason?.stack });
 });
 
+// --- Optional shared password (ACCESS_PASSWORD): HTTP Basic, any user name ---
+app.use((req, res, next) => {
+  const expected = process.env.ACCESS_PASSWORD;
+  if (!expected) return next();
+  const header = req.headers.authorization || '';
+  const decoded = header.startsWith('Basic ') ? Buffer.from(header.slice(6).trim(), 'base64').toString('utf8') : '';
+  if (decoded.includes(':')) {
+    const crypto = require('crypto');
+    const hash = (v) => crypto.createHash('sha256').update(v).digest();
+    if (crypto.timingSafeEqual(hash(decoded.slice(decoded.indexOf(':') + 1)), hash(expected))) return next();
+  }
+  res.set('WWW-Authenticate', 'Basic realm="File Browser", charset="UTF-8"');
+  res.status(401).send('Authentication required');
+});
+
 // --- Request parsing ---
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ limit: '10mb', extended: true }));

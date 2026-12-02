@@ -201,3 +201,35 @@ mod tests {
         assert!(!is_loopback("192.168.1.2"));
     }
 }
+
+/// Optional shared password (ACCESS_PASSWORD): HTTP Basic auth in front of everything.
+/// Any user name is accepted; the browser shows its own sign-in prompt.
+pub async fn access_password(req: Request, next: Next) -> Response {
+    use axum::http::{header, StatusCode};
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+
+    let Some(expected) = std::env::var("ACCESS_PASSWORD").ok().filter(|p| !p.is_empty()) else {
+        return next.run(req).await;
+    };
+    let given = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Basic "))
+        .and_then(|v| base64::engine::general_purpose::STANDARD.decode(v.trim()).ok())
+        .and_then(|b| String::from_utf8(b).ok())
+        .and_then(|s| s.split_once(':').map(|(_, p)| p.to_string()));
+    // Compare fixed-length digests so timing does not depend on where the password differs.
+    let ok = given.is_some_and(|p| {
+        let (a, b) = (Sha256::digest(p.as_bytes()), Sha256::digest(expected.as_bytes()));
+        a.iter().zip(b.iter()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+    });
+    if ok {
+        return next.run(req).await;
+    }
+    let mut res = Response::new(axum::body::Body::from("Authentication required"));
+    *res.status_mut() = StatusCode::UNAUTHORIZED;
+    res.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Basic realm=\"File Browser\", charset=\"UTF-8\""));
+    res
+}
