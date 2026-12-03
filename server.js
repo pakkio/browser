@@ -86,7 +86,8 @@ app.use(helmet({
     useDefaults: true,
     directives: {
       'default-src': ["'self'"],
-      'script-src': ["'self'", "'unsafe-inline'", 'https://cdnjs.cloudflare.com'],
+      // wasm-unsafe-eval: the 3D viewer's Draco / meshopt mesh decoders are WebAssembly
+      'script-src': ["'self'", "'unsafe-inline'", "'wasm-unsafe-eval'", 'https://cdnjs.cloudflare.com'],
       'script-src-elem': ["'self'", "'unsafe-inline'", 'https://cdnjs.cloudflare.com'],
       'style-src': ["'self'", "'unsafe-inline'", 'https://cdnjs.cloudflare.com'],
       'img-src': ["'self'", 'data:', 'blob:', ...MEGA_SOURCES],

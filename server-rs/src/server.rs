@@ -13,7 +13,7 @@ use tower::ServiceExt;
 use crate::app::{self, App, AppRef};
 use crate::{error, info, warn};
 use crate::security::{self, rate_limit, RateLimiter};
-use crate::{ai, annotations, archives, browse, cache, comics, config, documents, jsutil, media, mega, panels, routes, session, thumbs};
+use crate::{ai, annotations, archives, browse, cache, comics, config, documents, jsutil, media, mega, models, panels, routes, session, thumbs};
 
 pub const HELP: &str = "File Browser
 
@@ -183,6 +183,9 @@ pub fn build_router(state: AppRef) -> Router {
         .route("/api/search", get(browse::search))
         .route("/api/open-file", post(browse::open_file))
         .route("/docx-preview", get(documents::docx_preview))
+        // 3D models: Blender's stored preview, and .blend converted to GLB for the viewer
+        .route("/blend-preview", get(models::blend_preview))
+        .route("/model-convert", get(models::model_convert))
         .route("/api/file", delete(browse::delete_file))
         .route("/api/file/rename", post(browse::rename_file))
         .route("/api/file/move", post(browse::move_file))

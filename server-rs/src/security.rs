@@ -19,7 +19,7 @@ const MEGA_SOURCES: &str = "https://mega.nz https://*.mega.nz https://mega.io ht
 fn csp() -> String {
     format!(
         "default-src 'self';base-uri 'self';font-src 'self' https: data:;form-action 'self';frame-ancestors 'self';\
-img-src 'self' data: blob: {m};object-src 'self';script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com;\
+img-src 'self' data: blob: {m};object-src 'self';script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdnjs.cloudflare.com;\
 script-src-attr 'none';style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com;upgrade-insecure-requests;\
 script-src-elem 'self' 'unsafe-inline' https://cdnjs.cloudflare.com;media-src 'self' blob: {m};connect-src 'self' {m};\
 frame-src 'self' {m};worker-src 'self' blob: https://cdnjs.cloudflare.com",

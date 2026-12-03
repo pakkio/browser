@@ -67,6 +67,7 @@ enum Kind {
     Epub,
     Docx,
     Video,
+    Blend,
 }
 
 fn kind_of(name: &str) -> Option<Kind> {
@@ -77,6 +78,7 @@ fn kind_of(name: &str) -> Option<Kind> {
         ".cbz" | ".cbr" => Kind::Comic,
         ".epub" => Kind::Epub,
         ".docx" => Kind::Docx,
+        ".blend" => Kind::Blend,
         ".mp4" | ".avi" | ".mov" | ".mkv" | ".webm" | ".mpg" | ".mpeg" | ".wmv" | ".m4v" | ".flv" => Kind::Video,
         _ => return None,
     })
@@ -277,6 +279,10 @@ async fn source_image(app: &App, kind: Kind, path: &str) -> Result<Vec<u8>, Stri
         Kind::Jpeg => tokio::fs::read(path).await.map_err(|e| e.to_string()),
         Kind::Pdf => render_pdf(path, SHARP).await,
         Kind::Docx => Err("not an image source".into()),
+        Kind::Blend => {
+            let p = path.to_string();
+            tokio::task::spawn_blocking(move || crate::models::blend_thumbnail_png_opaque(&p)).await.map_err(|e| e.to_string())?
+        }
     }
 }
 

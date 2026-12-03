@@ -532,6 +532,8 @@ class LibraryRenderer {
              'comic': '📚',
              'epub': '📖',
              'docx': '📝',
+             'model': '🧊',
+             'blend': '🧊',
              'generic': '📄'
          };
          return icons[type] || icons.generic;
@@ -566,12 +568,13 @@ class LibraryRenderer {
         this.thumbAbort = abort;
 
         const items = [...shelf.querySelectorAll('.library-thumbnail')];
+        this.loadModelThumbnails(items, dirPath, abort.signal);
         const total = items.length;
         let loaded = 0;
         const updateProgress = () => this.updateThumbProgress(total, loaded);
         updateProgress();
 
-        const THUMB_TYPES = new Set(['video', 'image', 'pdf', 'comic', 'epub', 'docx']);
+        const THUMB_TYPES = new Set(['video', 'image', 'pdf', 'comic', 'epub', 'docx', 'blend']);
         const jobs = [];
         for (const item of items) {
             if (THUMB_TYPES.has(item.dataset.type)) jobs.push({ item, name: item.dataset.file, ok: false });
@@ -679,6 +682,25 @@ class LibraryRenderer {
         img.src = url;
     }
 
+    /** 3D model tiles are drawn in the page (see ModelThumbnailer), one after another. */
+    async loadModelThumbnails(items, dirPath, signal) {
+        if (!window.ModelThumbnailer) return;
+        for (const item of items) {
+            if (signal.aborted) return;
+            if (item.dataset.type !== 'model' || !window.ModelThumbnailer.supports(item.dataset.file)) continue;
+            const name = item.dataset.file;
+            const info = (this.files || []).find(f => f.name === name) || {};
+            const url = await window.ModelThumbnailer.thumbnail({
+                path: dirPath ? `${dirPath}/${name}` : name,
+                name,
+                size: info.size,
+                modified: info.modified,
+                signal,
+            });
+            if (url && !signal.aborted && item.isConnected) this.showThumbnail(item, url);
+        }
+    }
+
     showPlaceholder(item) {
         const img = item.querySelector('img.library-thumb-img');
         if (img) img.style.display = 'none';
@@ -776,6 +798,8 @@ class LibraryRenderer {
                     thumbnailUrl = `/epub-cover?path=${encodeURIComponent(filePath)}`;
                 } else if (type === 'docx') {
                     thumbnailUrl = `/docx-preview?path=${encodeURIComponent(filePath)}`;
+                } else if (type === 'blend') {
+                    thumbnailUrl = `/blend-preview?path=${encodeURIComponent(filePath)}`;
                 }
 
                 if (thumbnailUrl) {

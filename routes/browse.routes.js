@@ -8,6 +8,7 @@ const {
   serveDocxPreview,
 } = require('../lib/file-handlers');
 const { openFile } = require('../lib/system-handlers');
+const { serveBlendPreview, serveModelConvert } = require('../lib/model-handlers');
 
 const router = Router();
 
@@ -121,5 +122,9 @@ router.post('/api/open-file', asyncHandler(openFile));
 
 // DOCX preview
 router.get('/docx-preview', asyncHandler(serveDocxPreview));
+
+// 3D models: Blender's stored preview, and .blend converted to GLB for the viewer
+router.get('/blend-preview', asyncHandler(serveBlendPreview));
+router.get('/model-convert', asyncHandler(serveModelConvert));
 
 module.exports = router;

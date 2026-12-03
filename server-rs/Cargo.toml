@@ -46,6 +46,7 @@ percent-encoding = "2"
 zip = { version = "2", default-features = false, features = ["deflate", "deflate64"] }
 tar = "0.4"
 flate2 = "1"
+ruzstd = "0.8"
 unrar = "0.5"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "ico"] }
 jpeg-decoder = "0.3"

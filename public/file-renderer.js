@@ -24,6 +24,7 @@ class FileRenderer {
         this.handlers.set('epub', new EpubRenderer());
         this.handlers.set('archive', new ArchiveRenderer());
         this.handlers.set('html', new HtmlRenderer());
+        this.handlers.set('model', new ModelRenderer());
         // Treat .doc as .docx for rendering
         this.handlers.set('doc', this.handlers.get('docx'));
         // Add a CSS class to the <pre> element for better text contrast and fix font rendering
@@ -111,6 +112,8 @@ class FileRenderer {
             return 'notebook';
         } else if (extension === 'epub') {
             return 'epub';
+        } else if (window.MODEL_EXTENSIONS && window.MODEL_EXTENSIONS.includes(extension)) {
+            return 'model';
         } else if (["zip", "rar", "tar", "tgz", "tar.gz", "oar"].includes(extension) || fileName.endsWith('.tar.gz') || fileName.endsWith('.tgz') || fileName.endsWith('.tar') || fileName.endsWith('.oar')) {
             return 'archive';
         }

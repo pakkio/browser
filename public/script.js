@@ -1305,6 +1305,8 @@ function initializeFileExplorer() {
                             li.setAttribute('data-type', 'subtitle');
                         } else if (extension === 'epub') {
                             li.setAttribute('data-type', 'ebook');
+                        } else if (['glb', 'gltf', 'fbx', 'dae', 'obj', 'stl', 'ply', '3mf', 'blend'].includes(extension)) {
+                            li.setAttribute('data-type', 'model');
                         } else if (['zip', 'rar', 'tar', 'tgz', '7z'].includes(extension) || (file.name && file.name.endsWith('.tar.gz'))) {
                             li.setAttribute('data-type', 'archive');
                         } else if (file.name && !file.name.includes('.')) {
@@ -1552,6 +1554,7 @@ const videoExtensions = ['mp4', 'avi', 'mov', 'mkv', 'webm', 'mpg', 'mpeg', 'wmv
         if (['pptx', 'ppt', 'odp'].includes(extension)) return 'presentation';
         if (extension === 'srt') return 'subtitle';
         if (extension === 'epub') return 'ebook';
+        if (['glb', 'gltf', 'fbx', 'dae', 'obj', 'stl', 'ply', '3mf', 'blend'].includes(extension)) return 'model';
         if (['zip', 'rar', 'tar', 'tgz', '7z'].includes(extension) || (fileName && fileName.endsWith('.tar.gz'))) return 'archive';
         if (!fileName || !fileName.includes('.')) return 'text'; // Files without extension
         return 'text'; // Unknown extensions treated as text
@@ -1576,6 +1579,9 @@ const videoExtensions = ['mp4', 'avi', 'mov', 'mkv', 'webm', 'mpg', 'mpeg', 'wmv
             'xml': 'XML Document', 'yaml': 'YAML Config', 'yml': 'YAML Config',
             'cbz': 'Comic Book Archive', 'cbr': 'Comic Book Archive', 'zip': 'ZIP Archive/Comic Book Archive',
             'epub': 'EPUB E-book',
+            'glb': '3D Model (glTF binary)', 'gltf': '3D Model (glTF)', 'fbx': '3D Model (FBX)',
+            'dae': '3D Model (Collada)', 'obj': '3D Model (OBJ)', 'stl': '3D Model (STL)',
+            'ply': '3D Model (PLY)', '3mf': '3D Model (3MF)', 'blend': 'Blender Scene',
             'ipynb': 'Jupyter Notebook',
             'rar': 'RAR Archive', 'tar': 'TAR Archive',
             'tgz': 'Compressed TAR Archive', '7z': '7-Zip Archive'

@@ -21,6 +21,7 @@ pub mod documents;
 pub mod jsutil;
 pub mod media;
 pub mod mega;
+pub mod models;
 pub mod panels;
 pub mod routes;
 pub mod security;

@@ -237,6 +237,8 @@ fn thumbnail_type(ext: &str) -> &'static str {
         ".cbz" | ".cbr" => "comic",
         ".epub" => "epub",
         ".docx" | ".doc" => "docx",
+        e if crate::models::BLEND_EXTS.contains(&e) => "blend",
+        e if crate::models::MODEL_EXTS.contains(&e) => "model",
         _ => "generic",
     }
 }
