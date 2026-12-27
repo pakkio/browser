@@ -79,6 +79,28 @@ rust folder="":
     echo "File Browser (Rust) -> http://localhost:${PORT:-3000}  (serving $dir)"
     exec "$exe" "$dir"
 
+# Run the native Rust desktop GUI (egui + fbcore): `just gui` or `just gui D:\Comics`
+[windows]
+[extension: '.ps1']
+gui folder="":
+    #!powershell.exe -File
+    $ErrorActionPreference = 'Stop'
+    $exe = 'gui-rs\target\release\fb.exe'
+    if (-not (Test-Path $exe)) { cargo build --release --manifest-path gui-rs\Cargo.toml }
+    $dir = '{{folder}}'
+    if (-not $dir) { $dir = if (Test-Path 'Z:\') { 'Z:\' } else { '{{fallback}}' } }
+    & $exe $dir
+
+[unix]
+gui folder="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    exe=gui-rs/target/release/fb
+    [ -x "$exe" ] || cargo build --release --manifest-path gui-rs/Cargo.toml
+    dir="{{folder}}"
+    [ -n "$dir" ] || { [ -n "$(ls -A /mnt/z 2>/dev/null | head -1)" ] && dir=/mnt/z || dir="{{fallback}}"; }
+    exec "$exe" "$dir"
+
 # Run the test suite
 test:
     npm test
