@@ -1,86 +1,5 @@
 window.logger.info('FileRenderer type:', typeof FileRenderer);
 
-// Show a modal with all keyboard shortcuts
-function showShortcutHelpPopup() {
-    // Remove any existing help popup
-    const existing = document.getElementById('shortcut-help-popup');
-    if (existing) existing.remove();
-
-    const backdrop = document.createElement('div');
-    backdrop.id = 'shortcut-help-popup';
-    backdrop.style.cssText = `
-        position: fixed;
-        top: 0; left: 0; width: 100vw; height: 100vh;
-        background: rgba(0,0,0,0.5);
-        z-index: 2000;
-        display: flex; align-items: center; justify-content: center;
-    `;
-    const modal = document.createElement('div');
-    modal.style.cssText = `
-        background: #23272e;
-        color: #d4d4d4;
-        border-radius: 10px;
-        box-shadow: 0 4px 24px rgba(0,0,0,0.4);
-        padding: 32px 28px 24px 28px;
-        min-width: 340px;
-        max-width: 90vw;
-        font-size: 1rem;
-        border: 1px solid #444;
-        position: relative;
-    `;
-    modal.innerHTML = `
-        <h2 style="margin-top:0;color:#00aacc;font-size:1.3rem;">Keyboard Shortcuts</h2>
-        <table style="width:100%;margin:18px 0 0 0;font-size:1rem;border-collapse:collapse;">
-            <tr><td style="padding:4px 12px 4px 0;">1–5</td><td>Set star rating</td></tr>
-            <tr><td style="padding:4px 12px 4px 0;">b</td><td>Set color: Blue</td></tr>
-            <tr><td style="padding:4px 12px 4px 0;">r</td><td>Set color: Red</td></tr>
-            <tr><td style="padding:4px 12px 4px 0;">g</td><td>Set color: Green</td></tr>
-            <tr><td style="padding:4px 12px 4px 0;">w</td><td>Set color: White</td></tr>
-            <tr><td style="padding:4px 12px 4px 0;">l</td><td>Set color: Black</td></tr>
-            <tr><td style="padding:4px 12px 4px 0;">o</td><td>Set color: Orange</td></tr>
-            <tr><td style="padding:4px 12px 4px 0;">p</td><td>Set color: Purple</td></tr>
-            <tr><td style="padding:4px 12px 4px 0;">y</td><td>Set color: Yellow</td></tr>
-            <tr><td style="padding:4px 12px 4px 0;">s</td><td>Clear color label</td></tr>
-            <tr><td style="padding:4px 12px 4px 0;">c</td><td>Add/edit comment</td></tr>
-            <tr><td style="padding:4px 12px 4px 0;">?</td><td>Show this help</td></tr>
-            <tr><td style="padding:4px 12px 4px 0;">Arrow keys</td><td>Navigate file list</td></tr>
-            <tr><td style="padding:4px 12px 4px 0;">Enter</td><td>Open selected file</td></tr>
-            <tr><td style="padding:4px 12px 4px 0;">/</td><td>Focus search</td></tr>
-            <tr><td style="padding:4px 12px 4px 0;">f / Ctrl+F</td><td>Toggle full screen</td></tr>
-            <tr><td style="padding:4px 12px 4px 0;">h / z</td><td>Hide/show left &amp; right columns</td></tr>
-        </table>
-        <h3 style="margin:18px 0 0 0;color:#00aacc;font-size:1.05rem;">Comic, PDF &amp; archive viewer</h3>
-        <table style="width:100%;margin:8px 0 0 0;font-size:1rem;border-collapse:collapse;">
-            <tr><td style="padding:4px 12px 4px 0;">← / a, → / d</td><td>Previous / next page (or file in ZIP)</td></tr>
-            <tr><td style="padding:4px 12px 4px 0;">Home / End</td><td>First / last page</td></tr>
-            <tr><td style="padding:4px 12px 4px 0;">1</td><td>Toggle single-page view</td></tr>
-            <tr><td style="padding:4px 12px 4px 0;">. / ,</td><td>Next / previous panel (comics, PDFs, images in ZIP)</td></tr>
-            <tr><td style="padding:4px 12px 4px 0;">0</td><td>First panel</td></tr>
-            <tr><td style="padding:4px 12px 4px 0;">n / p</td><td>Next / previous comic, PDF, or file in ZIP</td></tr>
-            <tr><td style="padding:4px 12px 4px 0;">f / Ctrl+F</td><td>Full screen</td></tr>
-            <tr><td style="padding:4px 12px 4px 0;">Esc</td><td>Leave full screen / panel mode / ZIP preview</td></tr>
-        </table>
-        <h3 style="margin:18px 0 0 0;color:#00aacc;font-size:1.05rem;">PDF, EPUB, text, comics &amp; video</h3>
-        <table style="width:100%;margin:8px 0 0 0;font-size:1rem;border-collapse:collapse;">
-            <tr><td style="padding:4px 12px 4px 0;">t</td><td>Table of contents: chapters, headings, comic folders or video chapters (click to jump)</td></tr>
-        </table>
-        <button id="close-shortcut-help" style="position:absolute;top:12px;right:16px;background:#444;border:none;color:#fff;padding:4px 10px;border-radius:4px;cursor:pointer;font-size:1.1rem;">×</button>
-        <div style="margin-top:18px;font-size:0.95rem;color:#aaa;">Press <b>Esc</b> or click outside to close</div>
-    `;
-    backdrop.appendChild(modal);
-    document.body.appendChild(backdrop);
-    // Close logic
-    function close() { backdrop.remove(); }
-    backdrop.addEventListener('click', e => { if (e.target === backdrop) close(); });
-    modal.querySelector('#close-shortcut-help').addEventListener('click', close);
-    document.addEventListener('keydown', function escListener(ev) {
-        if (ev.key === 'Escape') {
-            close();
-            document.removeEventListener('keydown', escListener);
-        }
-    });
-}
-
 // Show the project README (plain text) in a modal
 async function showReadmePopup() {
     const existing = document.getElementById('readme-popup');
@@ -152,7 +71,7 @@ function showContextMenu(x, y, filePath, fileName, isDirectory) {
     const extension = (fileName || '').split('.').pop().toLowerCase();
     const isMediaFile = !!fileName && !isDirectory && (
         ['mp4', 'avi', 'mov', 'mkv', 'webm', 'mpg', 'mpeg', 'wmv', 'm4v', 'flv', '3gp', 'ts', 'mts', 'm2ts',
-         'mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac', 'wma'].includes(extension)
+         'mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac', 'wma', 'opus'].includes(extension)
     );
 
     const menuItems = [];
@@ -1289,7 +1208,7 @@ function initializeFileExplorer() {
                             li.setAttribute('data-type', 'image');
                         } else if (['mp4', 'avi', 'mov', 'mkv', 'webm', 'mpg', 'mpeg', 'wmv', 'm4v', 'flv', '3gp', 'ts', 'mts', 'm2ts'].includes(extension)) {
                             li.setAttribute('data-type', 'video');
-                        } else if (['mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac', 'wma'].includes(extension)) {
+                        } else if (['mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac', 'wma', 'opus'].includes(extension)) {
                             li.setAttribute('data-type', 'audio');
                         } else if (['js', 'html', 'css', 'json', 'py', 'java', 'c', 'cpp', 'go', 'rs', 'xml', 'yaml', 'yml', 'ini', 'conf', 'log', 'sh', 'bat', 'ps1', 'sql', 'php', 'rb', 'swift', 'kt', 'dart', 'r', 'scala', 'clj', 'elm', 'vue', 'jsx', 'tsx', 'ts', 'less', 'scss', 'sass', 'styl', 'svelte', 'astro'].includes(extension)) {
                             li.setAttribute('data-type', 'code');
@@ -1465,6 +1384,7 @@ const videoExtensions = ['mp4', 'avi', 'mov', 'mkv', 'webm', 'mpg', 'mpeg', 'wmv
 
         // Render library view
         if (window.libraryRenderer) {
+            if (window.setHelpContext) window.setHelpContext(null);
             await window.libraryRenderer.render(dirPath, contentOther);
         } else {
             contentOther.innerHTML = '<div class="library-error">Library renderer not loaded</div>';
@@ -1546,7 +1466,7 @@ const videoExtensions = ['mp4', 'avi', 'mov', 'mkv', 'webm', 'mpg', 'mpeg', 'wmv
         if (['cbz', 'cbr'].includes(extension)) return 'comic';
         if (['jpg', 'jpeg', 'jfif', 'pjpeg', 'pjp', 'png', 'gif', 'webp'].includes(extension)) return 'image';
         if (['mp4', 'avi', 'mov', 'mkv', 'webm', 'mpg', 'mpeg', 'wmv', 'm4v', 'flv', '3gp', 'ts', 'mts', 'm2ts'].includes(extension)) return 'video';
-        if (['mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac', 'wma'].includes(extension)) return 'audio';
+        if (['mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac', 'wma', 'opus'].includes(extension)) return 'audio';
         if (['js', 'html', 'css', 'json', 'py', 'java', 'c', 'cpp', 'go', 'rs', 'xml', 'yaml', 'yml', 'ini', 'conf', 'log', 'sh', 'bat', 'ps1', 'sql', 'php', 'rb', 'swift', 'kt', 'dart', 'r', 'scala', 'clj', 'elm', 'vue', 'jsx', 'tsx', 'ts', 'less', 'scss', 'sass', 'styl', 'svelte', 'astro'].includes(extension)) return 'code';
         if (extension === 'ipynb') return 'notebook';
         if (['txt', 'md', 'rtf', 'doc', 'docx', 'odt'].includes(extension)) return 'text';

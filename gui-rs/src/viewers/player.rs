@@ -185,6 +185,7 @@ pub struct NativePlayer {
     pub error: Option<String>,
     last_frame_seq: u64,
     session: Option<PlaybackSession>,
+    probed: bool,
 }
 
 impl NativePlayer {
@@ -203,6 +204,7 @@ impl NativePlayer {
             error: None,
             last_frame_seq: 0,
             session: None,
+            probed: false,
         }
     }
 
@@ -219,6 +221,13 @@ impl NativePlayer {
 
     pub fn start_at(&mut self, start_secs: f64, ctx: &Context) {
         self.stop();
+        // Frames are decoded to a fixed size, so it must match the shape the movie is shown at.
+        if self.is_video && !self.probed {
+            self.probed = true;
+            if let Some((w, h)) = probe_display_dims(&self.file_path) {
+                (self.width, self.height) = scaled_even_dims(w, h, 1024);
+            }
+        }
         let seek = start_secs.max(0.0);
         let stop = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
@@ -346,7 +355,7 @@ impl NativePlayer {
                     "-an",
                     "-sn",
                     "-vf",
-                    &format!("scale={}:{}", w, h),
+                    &fit_filter(w, h),
                     "-r",
                     &format!("{:.2}", fps),
                     "-f",
@@ -512,6 +521,56 @@ fn scaled_even_dims(w: u32, h: u32, max_w: u32) -> (u32, u32) {
     ((sw & !1).max(16), (sh & !1).max(16))
 }
 
+/// Scale into `w`x`h` without stretching: square the pixels first, then pad any leftover.
+fn fit_filter(w: u32, h: u32) -> String {
+    format!(
+        "scale=trunc(iw*sar/2)*2:ih,setsar=1,scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2"
+    )
+}
+
+fn probe_display_dims(path: &std::path::Path) -> Option<(u32, u32)> {
+    let mut cmd = Command::new("ffprobe");
+    hide_window(&mut cmd);
+    cmd.args([
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=width,height,sample_aspect_ratio:stream_side_data=rotation",
+        "-of",
+        "default=noprint_wrappers=1",
+    ])
+    .arg(path)
+    .stdin(Stdio::null());
+    let out = cmd.output().ok()?;
+    parse_display_dims(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Size the picture is meant to be seen at, from `ffprobe` `key=value` lines:
+/// non-square pixels widen it, a quarter-turn rotation (phone videos) swaps the sides.
+fn parse_display_dims(probe: &str) -> Option<(u32, u32)> {
+    let value = |key: &str| {
+        probe
+            .lines()
+            .find_map(|l| l.trim().strip_prefix(key)?.strip_prefix('='))
+    };
+    let mut w: f64 = value("width")?.parse().ok()?;
+    let mut h: f64 = value("height")?.parse().ok()?;
+    if let Some((num, den)) = value("sample_aspect_ratio").and_then(|s| s.split_once(':')) {
+        if let (Ok(n), Ok(d)) = (num.parse::<f64>(), den.parse::<f64>()) {
+            if n > 0.0 && d > 0.0 {
+                w *= n / d;
+            }
+        }
+    }
+    let rotation: f64 = value("rotation").and_then(|s| s.parse().ok()).unwrap_or(0.0);
+    if (rotation.abs() % 180.0 - 90.0).abs() < 1.0 {
+        std::mem::swap(&mut w, &mut h);
+    }
+    (w >= 1.0 && h >= 1.0).then(|| (w.round() as u32, h.round() as u32))
+}
+
 // ---------------------------------------------------------------------------------------------
 // SRT / VTT subtitle parser
 
@@ -597,6 +656,16 @@ mod tests {
         assert_eq!(active_subtitle(&cues, 2.0), Some("Hello world"));
         assert_eq!(active_subtitle(&cues, 5.0), None);
         assert_eq!(active_subtitle(&cues, 66.0), Some("Line two"));
+    }
+
+    #[test]
+    fn display_dims_follow_pixel_shape_and_rotation() {
+        let dvd = "width=720\nheight=576\nsample_aspect_ratio=64:45\n";
+        assert_eq!(parse_display_dims(dvd), Some((1024, 576)));
+        let phone = "width=1920\nheight=1080\nsample_aspect_ratio=1:1\nrotation=-90\n";
+        assert_eq!(parse_display_dims(phone), Some((1080, 1920)));
+        assert_eq!(parse_display_dims("width=640\nheight=480\nsample_aspect_ratio=N/A"), Some((640, 480)));
+        assert_eq!(parse_display_dims(""), None);
     }
 
     #[test]

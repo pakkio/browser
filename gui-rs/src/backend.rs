@@ -334,19 +334,36 @@ impl Backend {
     // -----------------------------------------------------------------------------------------
     // PDF
 
+    /// Folder for PDFs extracted from archives; these are addressed by absolute path.
+    pub fn archive_pdf_dir() -> PathBuf {
+        fbcore::util::temp_dir("filebrowser-arc-pdf")
+    }
+
+    fn extracted_pdf(path: &str) -> bool {
+        std::path::Path::new(path).starts_with(Self::archive_pdf_dir())
+    }
+
+    fn pdf_file(&self, path: &str) -> String {
+        if Self::extracted_pdf(path) {
+            path.to_string()
+        } else {
+            self.full_path(path).to_string_lossy().into_owned()
+        }
+    }
+
     pub async fn pdf_info(&self, rel_path: &str) -> Result<usize, String> {
-        let full = self.full_path(rel_path).to_string_lossy().into_owned();
+        let full = self.pdf_file(rel_path);
         fbcore::media::pdf::page_count(&full)
             .await
             .map(|n| n as usize)
     }
 
     pub async fn pdf_page(&self, rel_path: &str, page: usize, dpi: u32) -> Result<Vec<u8>, String> {
-        if dpi == 150 {
+        if dpi == 150 && !Self::extracted_pdf(rel_path) {
             let uri = format!("/pdf-preview?path={}&page={}", encode_q(rel_path), page);
             self.call_bytes(&uri).await
         } else {
-            let full = self.full_path(rel_path).to_string_lossy().into_owned();
+            let full = self.pdf_file(rel_path);
             fbcore::media::pdf::render_page(&full, page as u32, dpi, -1, -1).await
         }
     }
@@ -681,33 +698,37 @@ impl Backend {
 
     /// Stream folder thumbnails using `POST /api/thumbnails` (NDJSON).
     /// Callback receives `(name, Ok(image_bytes) | Err((error_msg, is_corrupted)))`.
-    pub async fn stream_folder_thumbnails<F>(
+    pub async fn stream_folder_thumbnails<F, K>(
         &self,
         dir_path: &str,
         names: Vec<String>,
         size: u32,
+        wanted: K,
         on_thumb: F,
     ) where
         F: FnMut(String, Result<Vec<u8>, (String, bool)>),
+        K: Fn() -> bool,
     {
         if names.is_empty() {
             return;
         }
         let body = json!({ "dir": dir_path, "files": names, "size": size });
-        self.stream_ndjson_thumbnails("/api/thumbnails", body, on_thumb).await;
+        self.stream_ndjson_thumbnails("/api/thumbnails", body, wanted, on_thumb).await;
     }
 
     /// Stream archive entry thumbnails (images & PDFs inside ZIP/RAR/CBZ/CBR) using
     /// `POST /api/archive-thumbnails` (NDJSON).
-    pub async fn stream_archive_thumbnails<F>(
+    pub async fn stream_archive_thumbnails<F, K>(
         &self,
         archive_path: &str,
         sub_path: &str,
         names: Vec<String>,
         size: u32,
+        wanted: K,
         on_thumb: F,
     ) where
         F: FnMut(String, Result<Vec<u8>, (String, bool)>),
+        K: Fn() -> bool,
     {
         if names.is_empty() {
             return;
@@ -718,12 +739,13 @@ impl Backend {
             "files": names,
             "size": size,
         });
-        self.stream_ndjson_thumbnails("/api/archive-thumbnails", body, on_thumb).await;
+        self.stream_ndjson_thumbnails("/api/archive-thumbnails", body, wanted, on_thumb).await;
     }
 
-    async fn stream_ndjson_thumbnails<F>(&self, uri: &str, body: Value, mut on_thumb: F)
+    async fn stream_ndjson_thumbnails<F, K>(&self, uri: &str, body: Value, wanted: K, mut on_thumb: F)
     where
         F: FnMut(String, Result<Vec<u8>, (String, bool)>),
+        K: Fn() -> bool,
     {
         let Ok(mut req) = Request::builder()
             .method(Method::POST)
@@ -741,7 +763,18 @@ impl Backend {
         }
         let mut body = resp.into_body();
         let mut buf = String::new();
-        while let Some(Ok(frame)) = body.frame().await {
+        loop {
+            // Returning drops the body, which tells the server to skip what it hasn't rendered
+            let frame = tokio::select! {
+                f = body.frame() => f,
+                _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {
+                    if wanted() { continue } else { return }
+                }
+            };
+            let Some(Ok(frame)) = frame else { return };
+            if !wanted() {
+                return;
+            }
             if let Ok(chunk) = frame.into_data() {
                 buf.push_str(&String::from_utf8_lossy(&chunk));
                 while let Some(pos) = buf.find('\n') {
@@ -870,6 +903,7 @@ mod tests {
                     "",
                     vec!["cover.png".into(), "issue1.cbz".into()],
                     fbcore::thumbs::TINY,
+                    || true,
                     |name, res| {
                         let raw = res.expect("thumb ok");
                         assert!(crate::thumbs::decode_color_image(&raw).is_some(), "thumb {} decodes", name);
@@ -888,6 +922,7 @@ mod tests {
                     "",
                     vec!["001.png".into(), "002.png".into()],
                     fbcore::thumbs::TINY,
+                    || true,
                     |name, res| {
                         let raw = res.expect("archive thumb ok");
                         assert!(crate::thumbs::decode_color_image(&raw).is_some());

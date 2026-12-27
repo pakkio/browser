@@ -323,6 +323,19 @@ async fn render_pdf(path: &str, size: u32) -> Result<Vec<u8>, String> {
 /// `mtime` is the file's modification time when the caller already has it (from a directory
 /// listing), which spares a round trip to a network drive.
 pub async fn make(app: &App, path: &str, size: u32, mtime: Option<i64>) -> Result<(Vec<u8>, &'static str), String> {
+    make_unless(app, path, size, mtime, &|| false).await
+}
+
+const ABANDONED: &str = "Abandoned";
+
+/// Like [`make`], but gives up if `gone` is true once it is this file's turn to be rendered.
+async fn make_unless(
+    app: &App,
+    path: &str,
+    size: u32,
+    mtime: Option<i64>,
+    gone: &(dyn Fn() -> bool + Send + Sync),
+) -> Result<(Vec<u8>, &'static str), String> {
     let size = size.clamp(MIN, MAX);
     let kind = kind_of(path).ok_or("No thumbnail for this type")?;
     let mtime = match mtime {
@@ -333,14 +346,22 @@ pub async fn make(app: &App, path: &str, size: u32, mtime: Option<i64>) -> Resul
         return hit;
     }
     let levels: Vec<u32> = if size == TINY || size == SHARP { vec![TINY, SHARP] } else { vec![size] };
-    let result = generate(app, kind, path, size, mtime, &levels).await;
-    if let Err(why) = &result {
+    let result = generate(app, kind, path, size, mtime, &levels, gone).await;
+    if let Some(why) = result.as_ref().err().filter(|why| *why != ABANDONED) {
         store_missing(app, path, &levels, mtime, why);
     }
     result
 }
 
-async fn generate(app: &App, kind: Kind, path: &str, size: u32, mtime: i64, levels: &[u32]) -> Thumb {
+async fn generate(
+    app: &App,
+    kind: Kind,
+    path: &str,
+    size: u32,
+    mtime: i64,
+    levels: &[u32],
+    gone: &(dyn Fn() -> bool + Send + Sync),
+) -> Thumb {
     if kind == Kind::Docx {
         let p = path.to_string();
         return match tokio::task::spawn_blocking(move || crate::documents::docx_preview_blocking(&p)).await.map_err(|e| e.to_string())? {
@@ -366,6 +387,9 @@ async fn generate(app: &App, kind: Kind, path: &str, size: u32, mtime: i64, leve
     // Another request may have made it while this one waited
     if let Some(hit) = cached(app, path, size, mtime) {
         return hit;
+    }
+    if gone() {
+        return Err(ABANDONED.into());
     }
     // Read the source once and keep both levels
     let data = source_image(app, kind, path).await?;
@@ -449,7 +473,7 @@ pub async fn batch(State(app): State<AppRef>, ctx: Ctx) -> ApiResult {
             } else {
                 let full = Path::new(&dir).join(&name).to_string_lossy().into_owned();
                 // One stuck file must not hold up the rest of the folder
-                let made = tokio::time::timeout(Duration::from_secs(120), make(&app, &full, size, mtimes.get(&name).copied()))
+                let made = tokio::time::timeout(Duration::from_secs(120), make_unless(&app, &full, size, mtimes.get(&name).copied(), &|| tx.is_closed()))
                     .await
                     .unwrap_or_else(|_| Err("Timed out".into()));
                 match made {

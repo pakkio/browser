@@ -1,10 +1,11 @@
-//! Poster / Masonry Shelf library view matching the web browser's `LibraryRenderer`:
-//! natural aspect-ratio poster cards, full-bleed cover framing, book-spine left accent,
-//! movie play overlay, corrupted badges, annotation tags, and live thumbnail progress bar.
+//! Poster / Masonry Shelf library view: thumbnails shown as a hand-made collage of taped photo
+//! prints in natural aspect ratios, with movie play overlay, corrupted badges, annotation tags
+//! and live thumbnail progress bar.
 
 use std::collections::HashMap;
 
-use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2};
+use egui::emath::Rot2;
+use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, TextureHandle, Ui, Vec2};
 
 use crate::theme::{annotation_tag_color, kind_color, Palette};
 use crate::thumbs::ThumbCache;
@@ -18,26 +19,72 @@ pub enum LibraryAction {
     SelectFile(FileEntry),
 }
 
-/// Draw a full-bleed (`object-fit: cover`) cropped texture filling `dst` without distortion.
-pub fn draw_cover_texture(painter: &egui::Painter, tex: &TextureHandle, dst: Rect) {
+/// Texture region that fills `dst` like `object-fit: cover`, without distortion.
+fn cover_uv(tex: &TextureHandle, dst: Vec2) -> Rect {
     let tex_sz = tex.size_vec2();
-    if tex_sz.x <= 0.0 || tex_sz.y <= 0.0 || dst.width() <= 0.0 || dst.height() <= 0.0 {
-        return;
+    let full = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    if tex_sz.x <= 0.0 || tex_sz.y <= 0.0 || dst.x <= 0.0 || dst.y <= 0.0 {
+        return full;
     }
     let tex_ratio = tex_sz.x / tex_sz.y;
-    let dst_ratio = dst.width() / dst.height();
-    let uv = if tex_ratio > dst_ratio {
+    let dst_ratio = dst.x / dst.y;
+    if tex_ratio > dst_ratio {
         // Wider than target: crop left & right evenly
         let keep = (dst_ratio / tex_ratio).clamp(0.05, 1.0);
         let pad = (1.0 - keep) * 0.5;
         Rect::from_min_max(Pos2::new(pad, 0.0), Pos2::new(1.0 - pad, 1.0))
     } else {
-        // Taller than target: crop top & bottom evenly (slightly biased toward top for posters/covers)
+        // Taller than target: crop top & bottom (biased toward the top for posters/covers)
         let keep = (tex_ratio / dst_ratio).clamp(0.05, 1.0);
         let top = (1.0 - keep) * 0.35;
         Rect::from_min_max(Pos2::new(0.0, top), Pos2::new(1.0, (top + keep).min(1.0)))
-    };
-    painter.image(tex.id(), dst, uv, Color32::WHITE);
+    }
+}
+
+/// Stable per-name randomness, so a card keeps its tilt and tape between frames.
+fn name_hash(name: &str) -> u32 {
+    name.bytes()
+        .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619))
+}
+
+/// Rotation of a card about its centre.
+#[derive(Clone, Copy)]
+struct Tilt {
+    center: Pos2,
+    rot: Rot2,
+}
+
+impl Tilt {
+    fn pos(&self, p: Pos2) -> Pos2 {
+        self.center + self.rot * (p - self.center)
+    }
+
+    fn quad(&self, r: Rect) -> [Pos2; 4] {
+        [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].map(|p| self.pos(p))
+    }
+
+    fn fill(&self, painter: &egui::Painter, r: Rect, fill: Color32, stroke: Stroke) {
+        painter.add(Shape::convex_polygon(self.quad(r).to_vec(), fill, stroke));
+    }
+
+    fn image(&self, painter: &egui::Painter, tex: &TextureHandle, dst: Rect) {
+        let uv = cover_uv(tex, dst.size());
+        let uvs = [uv.left_top(), uv.right_top(), uv.right_bottom(), uv.left_bottom()];
+        let mut mesh = egui::Mesh::with_texture(tex.id());
+        for (pos, uv) in self.quad(dst).into_iter().zip(uvs) {
+            mesh.vertices.push(egui::epaint::Vertex { pos, uv, color: Color32::WHITE });
+        }
+        mesh.indices = vec![0, 1, 2, 0, 2, 3];
+        painter.add(Shape::mesh(mesh));
+    }
+
+    fn text(&self, painter: &egui::Painter, at: Pos2, anchor: Align2, text: impl ToString, size: f32, color: Color32) {
+        let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(size), color);
+        let top_left = anchor.anchor_size(at, galley.size()).min;
+        let mut shape = egui::epaint::TextShape::new(self.pos(top_left), galley, color);
+        shape.angle = self.rot.angle();
+        painter.add(shape);
+    }
 }
 
 /// Poster height for a card of width `col_w`, honoring the loaded thumbnail's true aspect ratio
@@ -89,81 +136,79 @@ pub fn draw_poster_card(
     let total_h = thumb_h + footer_h;
 
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(col_w, total_h), Sense::click());
+    // Folders can hold thousands of files: only paint what is on screen
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
     let hovered = resp.hovered();
+    let teal = Color32::from_rgb(78, 205, 196);
+    let ink = Color32::from_rgb(48, 40, 34);
 
-    // Subtle lift on hover + size-scaled drop shadow (matching web browser book-shadow-depth)
-    let draw_rect = if hovered { rect.translate(Vec2::new(0.0, -3.0)) } else { rect };
+    // A photo print dropped on a table: tilted a little, straightening when picked up
+    let hash = name_hash(name);
+    let degrees = if hovered { 0.0 } else { ((hash % 1000) as f32 / 1000.0 - 0.5) * 6.0 };
+    let paper = Rect::from_min_max(
+        rect.min + Vec2::new(7.0, 9.0),
+        rect.max - Vec2::new(7.0, 5.0),
+    )
+    .translate(Vec2::new(0.0, if hovered { -3.0 } else { 0.0 }));
+    let tilt = Tilt {
+        center: paper.center(),
+        rot: Rot2::from_angle(degrees.to_radians()),
+    };
+    let painter = ui.painter_at(rect.expand(10.0));
+
     let size_ratio = (size.unwrap_or(0) as f32 / max_size.max(1) as f32).clamp(0.0, 1.0);
-    let shadow_off = (3.0 + size_ratio * 8.0).round();
-    let shadow_rect = draw_rect.translate(Vec2::new(shadow_off * 0.55, shadow_off * 0.7));
-    ui.painter().rect_filled(
-        shadow_rect,
-        CornerRadius::same(9),
-        Color32::from_rgba_unmultiplied(0, 0, 0, if hovered { 130 } else { 85 }),
+    let shadow_off = (3.0 + size_ratio * 6.0).round() + if hovered { 3.0 } else { 0.0 };
+    tilt.fill(
+        &painter,
+        paper.translate(Vec2::new(shadow_off * 0.5, shadow_off * 0.8)),
+        Color32::from_black_alpha(if hovered { 120 } else { 85 }),
+        Stroke::NONE,
     );
 
-    let bg = if is_selected {
-        palette.bg_selected
-    } else if hovered {
-        palette.bg_card_hover
+    let paper_col = if is_selected {
+        Color32::from_rgb(214, 244, 240)
     } else {
-        palette.bg_card
+        // Slightly different paper stocks
+        let warm = ((hash >> 11) % 12) as u8;
+        Color32::from_rgb(244 - warm / 2, 240 - warm, 230 - warm)
     };
-    let border_col = if corrupted_reason.is_some() {
-        palette.danger
+    let border = if corrupted_reason.is_some() {
+        Stroke::new(2.0_f32, palette.danger)
     } else if is_selected || hovered {
-        Color32::from_rgb(78, 205, 196)
+        Stroke::new(2.0_f32, teal)
     } else {
-        palette.border
+        Stroke::new(1.0_f32, Color32::from_rgb(190, 182, 168))
     };
+    tilt.fill(&painter, paper, paper_col, border);
 
-    let painter = ui.painter_at(draw_rect.expand(2.0));
-    painter.rect_filled(draw_rect, CornerRadius::same(8), bg);
-
-    // Poster image region (full-bleed edge-to-edge)
-    let thumb_rect = Rect::from_min_size(draw_rect.min, Vec2::new(col_w, thumb_h));
-    painter.rect_filled(
-        thumb_rect,
-        CornerRadius {
-            nw: 8,
-            ne: 8,
-            sw: 0,
-            se: 0,
-        },
-        palette.bg_base,
+    let edge = 6.0;
+    let photo_w = paper.width() - edge * 2.0;
+    let photo = Rect::from_min_size(
+        paper.min + Vec2::splat(edge),
+        Vec2::new(photo_w, (thumb_h * photo_w / col_w).round()),
     );
+    tilt.fill(&painter, photo, palette.bg_base, Stroke::NONE);
 
     if let Some(t) = tex {
-        let clip_painter = ui.painter_at(thumb_rect);
-        draw_cover_texture(&clip_painter, t, thumb_rect);
+        tilt.image(&painter, t, photo);
     } else {
         let kc = kind_color(kind);
         let badge_bg = Color32::from_rgba_unmultiplied(kc.r(), kc.g(), kc.b(), 34);
-        let pill = Rect::from_center_size(thumb_rect.center(), Vec2::new(72.0, 38.0));
-        painter.rect_filled(pill, CornerRadius::same(8), badge_bg);
-        painter.rect_stroke(pill, CornerRadius::same(8), Stroke::new(1.0_f32, kc), StrokeKind::Inside);
-        painter.text(
-            pill.center(),
-            Align2::CENTER_CENTER,
-            kind.badge(),
-            FontId::proportional(15.0),
-            kc,
-        );
+        let pill = Rect::from_center_size(photo.center(), Vec2::new(72.0, 38.0));
+        tilt.fill(&painter, pill, badge_bg, Stroke::new(1.0_f32, kc));
+        tilt.text(&painter, pill.center(), Align2::CENTER_CENTER, kind.badge(), 15.0, kc);
     }
 
-    // Movie / Video play button overlay badge on poster
     if kind == FileKind::Video {
-        let center = thumb_rect.center();
+        let center = tilt.pos(photo.center());
         let radius = if hovered { 22.0 } else { 19.0 };
-        painter.circle_filled(
+        painter.circle(
             center,
             radius,
             Color32::from_rgba_unmultiplied(12, 16, 26, if hovered { 215 } else { 175 }),
-        );
-        painter.circle_stroke(
-            center,
-            radius,
-            Stroke::new(1.5_f32, Color32::from_rgb(78, 205, 196)),
+            Stroke::new(1.5_f32, teal),
         );
         painter.text(
             center + Vec2::new(2.0, 0.0),
@@ -174,163 +219,83 @@ pub fn draw_poster_card(
         );
     }
 
-    // Corrupted warning overlay (matches library-corrupted-badge)
     if let Some(reason) = corrupted_reason {
-        let banner = Rect::from_min_size(
-            Pos2::new(thumb_rect.min.x + 8.0, thumb_rect.center().y - 12.0),
-            Vec2::new((col_w - 16.0).max(40.0), 24.0),
-        );
-        painter.rect_filled(
-            banner,
-            CornerRadius::same(4),
-            Color32::from_rgba_unmultiplied(190, 38, 48, 225),
-        );
-        painter.text(
-            banner.center(),
-            Align2::CENTER_CENTER,
-            "⚠ CORRUPTED",
-            FontId::proportional(11.0),
-            Color32::WHITE,
-        );
+        let banner = Rect::from_center_size(photo.center(), Vec2::new((photo_w - 8.0).max(40.0), 24.0));
+        tilt.fill(&painter, banner, Color32::from_rgba_unmultiplied(190, 38, 48, 225), Stroke::NONE);
+        tilt.text(&painter, banner.center(), Align2::CENTER_CENTER, "⚠ CORRUPTED", 11.0, Color32::WHITE);
         let short_r = truncate_label(reason.trim_start_matches("Corrupted:").trim(), 24);
-        painter.text(
-            Pos2::new(thumb_rect.center().x, banner.max.y + 10.0),
+        tilt.text(
+            &painter,
+            Pos2::new(photo.center().x, banner.max.y + 10.0),
             Align2::CENTER_CENTER,
             short_r,
-            FontId::proportional(10.0),
+            10.0,
             Color32::from_rgb(255, 205, 205),
         );
     }
 
-    // Top-left file type badge pill
+    let label_bg = Color32::from_rgba_unmultiplied(14, 18, 28, 210);
     if kind != FileKind::Directory {
-        let kc = kind_color(kind);
-        let tag_rect = Rect::from_min_size(thumb_rect.min + Vec2::new(9.0, 6.0), Vec2::new(38.0, 18.0));
-        painter.rect_filled(
-            tag_rect,
-            CornerRadius::same(4),
-            Color32::from_rgba_unmultiplied(14, 18, 28, 210),
-        );
-        painter.text(
-            tag_rect.center(),
-            Align2::CENTER_CENTER,
-            kind.badge(),
-            FontId::proportional(10.0),
-            kc,
-        );
+        let tag = Rect::from_min_size(photo.min + Vec2::new(5.0, 5.0), Vec2::new(38.0, 18.0));
+        tilt.fill(&painter, tag, label_bg, Stroke::NONE);
+        tilt.text(&painter, tag.center(), Align2::CENTER_CENTER, kind.badge(), 10.0, kind_color(kind));
     }
 
-    // Top-right annotation badges (color dot, stars, comment/bookmark)
+    // Top-right annotation badges (color dot, stars, comment)
     if let Some(a) = annotation {
-        let mut x_right = thumb_rect.max.x - 6.0;
-        let y_top = thumb_rect.min.y + 13.0;
-        if let Some(col_name) = a.color.as_deref() {
-            if let Some(col) = annotation_tag_color(col_name) {
-                painter.circle_filled(Pos2::new(x_right - 5.0, y_top), 5.5, col);
-                painter.circle_stroke(Pos2::new(x_right - 5.0, y_top), 5.5, Stroke::new(1.0_f32, Color32::WHITE));
-                x_right -= 15.0;
-            }
+        let mut x_right = photo.max.x - 4.0;
+        let y_top = photo.min.y + 13.0;
+        if let Some(col) = a.color.as_deref().and_then(annotation_tag_color) {
+            painter.circle(tilt.pos(Pos2::new(x_right - 5.0, y_top)), 5.5, col, Stroke::new(1.0_f32, Color32::WHITE));
+            x_right -= 15.0;
         }
         if let Some(stars) = a.stars.filter(|&s| s > 0) {
-            let s_txt = "★".repeat(stars as usize);
             let pill_w = (stars as f32) * 10.5 + 8.0;
-            let pill = Rect::from_min_size(Pos2::new(x_right - pill_w, thumb_rect.min.y + 5.0), Vec2::new(pill_w, 16.0));
-            painter.rect_filled(pill, CornerRadius::same(4), Color32::from_rgba_unmultiplied(14, 18, 28, 205));
-            painter.text(
-                pill.center(),
-                Align2::CENTER_CENTER,
-                s_txt,
-                FontId::proportional(10.5),
-                palette.star_gold,
-            );
+            let pill = Rect::from_min_size(Pos2::new(x_right - pill_w, photo.min.y + 5.0), Vec2::new(pill_w, 16.0));
+            tilt.fill(&painter, pill, label_bg, Stroke::NONE);
+            tilt.text(&painter, pill.center(), Align2::CENTER_CENTER, "★".repeat(stars as usize), 10.5, palette.star_gold);
             x_right -= pill_w + 4.0;
         }
-        if a.comment.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false) {
-            let pill = Rect::from_min_size(Pos2::new(x_right - 18.0, thumb_rect.min.y + 5.0), Vec2::new(18.0, 16.0));
-            painter.rect_filled(pill, CornerRadius::same(4), Color32::from_rgba_unmultiplied(14, 18, 28, 205));
-            painter.text(
-                pill.center(),
-                Align2::CENTER_CENTER,
-                "✎",
-                FontId::proportional(10.5),
-                Color32::from_rgb(78, 205, 196),
-            );
+        if a.comment.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+            let pill = Rect::from_min_size(Pos2::new(x_right - 18.0, photo.min.y + 5.0), Vec2::new(18.0, 16.0));
+            tilt.fill(&painter, pill, label_bg, Stroke::NONE);
+            tilt.text(&painter, pill.center(), Align2::CENTER_CENTER, "✎", 10.5, teal);
         }
     }
 
-    // Footer bar (name + teal size pill matching `.library-info` / `.library-size`)
-    let footer_rect = Rect::from_min_size(Pos2::new(draw_rect.min.x, thumb_rect.max.y), Vec2::new(col_w, footer_h));
-    painter.rect_filled(
-        footer_rect,
-        CornerRadius {
-            nw: 0,
-            ne: 0,
-            sw: 8,
-            se: 8,
-        },
-        Color32::from_rgba_unmultiplied(12, 16, 26, 170),
-    );
-    let max_chars = ((col_w - 20.0) / 7.2).max(10.0) as usize;
-    painter.text(
-        Pos2::new(footer_rect.min.x + 11.0, footer_rect.min.y + 7.0),
-        Align2::LEFT_TOP,
+    // Caption written on the print's lower border
+    let max_chars = ((photo_w - 4.0) / 7.0).max(10.0) as usize;
+    tilt.text(
+        &painter,
+        Pos2::new(paper.center().x, photo.max.y + 4.0),
+        Align2::CENTER_TOP,
         truncate_label(name, max_chars),
-        FontId::proportional(12.5),
-        palette.text_primary,
+        12.5,
+        ink,
     );
     let meta = if kind == FileKind::Directory {
         "Folder".to_string()
     } else {
         size.map(format_size).unwrap_or_else(|| kind.label().to_string())
     };
-    let pill_w = (meta.len() as f32 * 6.5 + 14.0).min(col_w - 22.0);
-    let size_pill = Rect::from_min_size(
-        Pos2::new(footer_rect.min.x + 11.0, footer_rect.min.y + 25.0),
-        Vec2::new(pill_w, 17.0),
-    );
-    let teal = Color32::from_rgb(78, 205, 196);
-    painter.rect_filled(
-        size_pill,
-        CornerRadius::same(4),
-        Color32::from_rgba_unmultiplied(78, 205, 196, 36),
-    );
-    painter.text(
-        size_pill.center(),
-        Align2::CENTER_CENTER,
+    tilt.text(
+        &painter,
+        Pos2::new(paper.center().x, photo.max.y + 20.0),
+        Align2::CENTER_TOP,
         meta,
-        FontId::proportional(10.5),
-        teal,
+        10.0,
+        Color32::from_rgb(122, 110, 98),
     );
 
-    // Signature 4px left book-spine accent bar (matching `.library-book::after`)
-    let spine = Rect::from_min_size(draw_rect.min, Vec2::new(4.0, total_h));
-    let spine_col = if corrupted_reason.is_some() {
-        palette.danger
-    } else if kind == FileKind::Video {
-        kind_color(FileKind::Video)
-    } else if kind == FileKind::Archive {
-        kind_color(FileKind::Archive)
-    } else {
-        teal
+    // Strip of translucent tape holding the top edge, placed differently on each print
+    let tape_x = paper.min.x + paper.width() * (0.3 + ((hash >> 17) % 40) as f32 / 100.0);
+    let tape = Rect::from_center_size(Pos2::new(tape_x, paper.min.y), Vec2::new((col_w * 0.3).min(58.0), 15.0));
+    let tape_tilt = Tilt {
+        center: tilt.pos(tape.center()),
+        rot: Rot2::from_angle((degrees + ((hash >> 23) % 17) as f32 - 8.0).to_radians()),
     };
-    painter.rect_filled(
-        spine,
-        CornerRadius {
-            nw: 8,
-            ne: 0,
-            sw: 8,
-            se: 0,
-        },
-        Color32::from_rgba_unmultiplied(spine_col.r(), spine_col.g(), spine_col.b(), 205),
-    );
-
-    // Card border
-    painter.rect_stroke(
-        draw_rect,
-        CornerRadius::same(8),
-        Stroke::new(if is_selected || hovered { 1.8_f32 } else { 1.0_f32 }, border_col),
-        StrokeKind::Inside,
-    );
+    let tape = Rect::from_center_size(tape_tilt.center, tape.size());
+    tape_tilt.fill(&painter, tape, Color32::from_rgba_unmultiplied(232, 214, 160, 150), Stroke::NONE);
 
     resp
 }

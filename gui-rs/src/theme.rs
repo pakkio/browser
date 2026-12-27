@@ -127,6 +127,8 @@ pub fn annotation_tag_color(name: &str) -> Option<Color32> {
         "blue" | "#3b82f6" => Some(Color32::from_rgb(59, 130, 246)),
         "purple" | "#a855f7" => Some(Color32::from_rgb(168, 85, 247)),
         "pink" | "#ec4899" => Some(Color32::from_rgb(236, 72, 153)),
+        "white" => Some(Color32::from_rgb(241, 245, 249)),
+        "black" => Some(Color32::from_rgb(71, 85, 105)),
         hex if hex.starts_with('#') && hex.len() == 7 => {
             let r = u8::from_str_radix(&hex[1..3], 16).ok()?;
             let g = u8::from_str_radix(&hex[3..5], 16).ok()?;
@@ -146,4 +148,6 @@ pub const TAG_COLORS: &[(&str, &str)] = &[
     ("Blue", "blue"),
     ("Purple", "purple"),
     ("Pink", "pink"),
+    ("White", "white"),
+    ("Black", "black"),
 ];

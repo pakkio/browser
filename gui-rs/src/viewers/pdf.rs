@@ -8,12 +8,30 @@ use egui::{ColorImage, Context, Pos2, Rect, RichText, Sense, TextureHandle, Text
 
 use crate::theme::Palette;
 use crate::types::PanelDetection;
+use crate::viewers::archive::ArchiveViewer;
 use crate::viewers::comic::{draw_panel_crop, draw_panel_hud, draw_panel_overlay};
 use crate::viewers::image::{draw_fitted_texture, FitMode};
 
 const MAX_PDF_CACHE: usize = 12;
 
+/// Extracted copy of a PDF stored in an archive, deleted when its viewer closes.
+pub struct TempPdf(pub std::path::PathBuf);
+
+impl Drop for TempPdf {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Where a PDF opened from inside an archive came from, to step between entries and go back.
+pub struct ArchiveOrigin {
+    pub viewer: Box<ArchiveViewer>,
+    pub entry_path: String,
+    pub _file: TempPdf,
+}
+
 pub struct PdfViewer {
+    pub origin: Option<ArchiveOrigin>,
     pub path: String,
     pub total_pages: usize,
     pub loading_info: bool,
@@ -45,11 +63,15 @@ pub enum PdfAction {
     DetectPanels { page: usize, raw: Vec<u8> },
     ToggleToc,
     OpenExternal,
+    BackToArchive,
+    /// Previous (-1) or next (+1) PDF in the folder or archive
+    Sibling(isize),
 }
 
 impl PdfViewer {
     pub fn new(path: String) -> Self {
         Self {
+            origin: None,
             path,
             total_pages: 0,
             loading_info: true,
@@ -291,6 +313,16 @@ impl PdfViewer {
 
         if !hide_toolbar {
             ui.horizontal_wrapped(|ui| {
+                if self.origin.is_some() && ui.button("◀ Back to Archive").on_hover_text("Esc").clicked() {
+                    action = PdfAction::BackToArchive;
+                }
+                if ui.small_button("Prev PDF (P)").clicked() {
+                    action = PdfAction::Sibling(-1);
+                }
+                if ui.small_button("Next PDF (N)").clicked() {
+                    action = PdfAction::Sibling(1);
+                }
+                ui.separator();
                 if ui.button("◀").clicked() {
                     self.prev_page();
                 }
@@ -313,8 +345,8 @@ impl PdfViewer {
                     self.cover_mode = !self.cover_mode;
                 }
                 if ui
-                    .selectable_label(self.panel_mode, if self.panel_mode { "Full Page (P)" } else { "Panels (P)" })
-                    .on_hover_text("Toggle discovered-panel zoom (P / . / ,)")
+                    .selectable_label(self.panel_mode, if self.panel_mode { "Full Page (Esc)" } else { "Panels (.)" })
+                    .on_hover_text("Discovered-panel zoom (. / , , Esc to leave)")
                     .clicked()
                 {
                     self.toggle_zoom();
@@ -412,7 +444,8 @@ impl PdfViewer {
             return action;
         }
 
-        if let Some(p) = self.next_needed_page() {
+        // A clicked button wins over fetching the next page
+        if let Some(p) = self.next_needed_page().filter(|_| matches!(action, PdfAction::None)) {
             self.inflight.insert(p);
             action = PdfAction::RequestPage { page: p, dpi: self.dpi };
         }

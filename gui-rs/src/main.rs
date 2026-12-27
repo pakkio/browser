@@ -7,6 +7,7 @@
 
 mod app;
 mod backend;
+mod office;
 mod panels;
 mod theme;
 mod thumbs;

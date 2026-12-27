@@ -31,6 +31,8 @@ pub struct TextViewer {
     pub scroll_to_line: Option<usize>,
     notebook_cells: Vec<NotebookCell>,
     csv_rows: Vec<Vec<String>>,
+    sheets: crate::office::Sheets,
+    sheet: usize,
 }
 
 struct NotebookCell {
@@ -63,6 +65,8 @@ impl TextViewer {
             scroll_to_line: None,
             notebook_cells: Vec::new(),
             csv_rows: Vec::new(),
+            sheets: Vec::new(),
+            sheet: 0,
         }
     }
 
@@ -91,6 +95,23 @@ impl TextViewer {
         self.headings = extract_headings(&final_text);
         self.lines = final_text.lines().map(String::from).collect();
         self.raw_text = final_text;
+    }
+
+    pub fn set_sheets(&mut self, sheets: crate::office::Sheets) {
+        self.loading = false;
+        self.error = None;
+        self.sheets = sheets;
+        self.show_sheet(0);
+    }
+
+    fn show_sheet(&mut self, index: usize) {
+        let Some((_, rows)) = self.sheets.get(index) else {
+            return;
+        };
+        self.sheet = index;
+        self.csv_rows = rows.clone();
+        self.raw_text = rows.iter().map(|r| r.join("\t")).collect::<Vec<_>>().join("\n");
+        self.lines = self.raw_text.lines().map(String::from).collect();
     }
 
     pub fn is_markdown(&self) -> bool {
@@ -204,6 +225,20 @@ impl TextViewer {
                 }
             });
             return action;
+        }
+
+        if self.sheets.len() > 1 {
+            let mut picked = None;
+            ui.horizontal_wrapped(|ui| {
+                for (n, (name, _)) in self.sheets.iter().enumerate() {
+                    if ui.selectable_label(n == self.sheet, name).clicked() {
+                        picked = Some(n);
+                    }
+                }
+            });
+            if let Some(n) = picked {
+                self.show_sheet(n);
+            }
         }
 
         // CSV / TSV table view

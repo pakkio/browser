@@ -100,7 +100,7 @@ class FileRenderer {
             return 'comic';
         } else if (['mp4', 'avi', 'mov', 'mkv', 'webm', 'mpg', 'mpeg', 'wmv', 'm4v', 'flv', '3gp', 'ts', 'mts', 'm2ts'].includes(extension)) {
             return 'video';
-        } else if (['mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac', 'wma'].includes(extension)) {
+        } else if (['mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac', 'wma', 'opus'].includes(extension)) {
             return 'audio';
         } else if (extension === 'docx') {
             return 'docx';
@@ -184,6 +184,7 @@ class FileRenderer {
     }
 
     async render(filePath, fileName, contentCode, contentOther, options = {}) {
+        if (window.setHelpContext) window.setHelpContext(fileName);
         try {
             // Stop all media playback before switching files (await to ensure cleanup completes)
             const { wasFullscreen } = await this.stopAllMedia();

@@ -40,8 +40,9 @@ impl FileKind {
                 Self::Image
             }
             "mp4" | "avi" | "mov" | "mkv" | "webm" | "mpg" | "mpeg" | "wmv" | "m4v" | "flv" | "mts" | "m2ts"
-            | "ogv" | "3gp" => Self::Video,
-            "mp3" | "wav" | "flac" | "ogg" | "aac" | "m4a" | "opus" => Self::Audio,
+            | "ogv" | "3gp" | "vob" | "divx" | "asf" => Self::Video,
+            "mp3" | "wav" | "flac" | "ogg" | "oga" | "aac" | "m4a" | "m4b" | "opus" | "wma" | "aif" | "aiff" | "mka"
+            | "mp2" | "ac3" | "amr" | "ape" | "wv" | "weba" => Self::Audio,
             "pdf" => Self::Pdf,
             "cbz" | "cbr" => Self::Comic,
             "epub" => Self::Epub,
@@ -432,5 +433,17 @@ mod tests {
         assert_eq!(join_rel("", "a.txt"), "a.txt");
         assert_eq!(join_rel("docs", "a.txt"), "docs/a.txt");
         assert_eq!(join_rel("/docs/", "/a.txt"), "docs/a.txt");
+    }
+}
+
+#[cfg(test)]
+mod audio_kind_tests {
+    use super::FileKind;
+
+    #[test]
+    fn common_audio_extensions_are_playable() {
+        for name in ["a.wma", "a.M4B", "a.aiff", "a.oga", "a.mka", "a.ac3"] {
+            assert!(FileKind::from_name(name, false) == FileKind::Audio, "{name}");
+        }
     }
 }

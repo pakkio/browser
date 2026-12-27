@@ -267,6 +267,19 @@ impl ArchiveViewer {
         out
     }
 
+    /// Next (+1) or previous (-1) PDF after `entry_path` in the current archive folder.
+    pub fn sibling_pdf(&self, entry_path: &str, delta: isize) -> Option<ArchiveItem> {
+        let pdfs: Vec<ArchiveItem> = self
+            .sorted_filtered()
+            .into_iter()
+            .filter(|i| !i.is_dir && i.kind == FileKind::Pdf)
+            .collect();
+        let pos = pdfs
+            .iter()
+            .position(|i| join_rel(&self.sub_path, &i.name) == entry_path)?;
+        pdfs.get(pos.checked_add_signed(delta)?).cloned()
+    }
+
     /// Step to the next (+1) or previous (-1) file inside the current archive folder.
     pub fn step_sibling(&mut self, delta: isize) -> Option<ArchiveAction> {
         let files: Vec<ArchiveItem> = self

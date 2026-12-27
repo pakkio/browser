@@ -36,6 +36,8 @@ pub struct SidebarState {
     pub bookmark_filter: String,
     pub recursive_results: Option<(Vec<SearchHit>, bool)>,
     pub searching: bool,
+    /// Set by the `/` shortcut; the search box takes the focus on the next frame.
+    pub focus_search: bool,
     pub bookmarks: Vec<AnnotatedItem>,
 }
 
@@ -50,6 +52,7 @@ impl SidebarState {
             bookmark_filter: String::new(),
             recursive_results: None,
             searching: false,
+            focus_search: false,
             bookmarks: Vec::new(),
         }
     }
@@ -166,6 +169,9 @@ pub fn show_sidebar(
                 .desired_width(ui.available_width() - 48.0)
                 .hint_text("Filter or Enter to search..."),
         );
+        if std::mem::take(&mut state.focus_search) {
+            resp.request_focus();
+        }
         if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             let q = state.search_query.trim().to_string();
             if !q.is_empty() {

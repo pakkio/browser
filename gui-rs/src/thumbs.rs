@@ -10,6 +10,7 @@ use tokio::sync::Semaphore;
 
 use crate::backend::Backend;
 use crate::types::{join_rel, ArchiveItem, FileEntry, FileKind};
+use crate::viewers::model3d::{parse_obj, parse_stl, render_thumbnail};
 
 const MAX_TEXTURES: usize = 2000;
 const UPLOAD_PER_FRAME: usize = 64;
@@ -91,7 +92,7 @@ impl ThumbCache {
 
         let names: Vec<String> = entries
             .iter()
-            .filter(|e| !e.is_dir && e.kind.has_thumbnail())
+            .filter(|e| !e.is_dir && (e.kind.has_thumbnail() || e.name.to_ascii_lowercase().ends_with(".docx")))
             .filter(|e| !matches!(self.textures.get(&e.rel_path), Some((_, true))))
             .filter(|e| !self.failed.contains(&e.rel_path))
             .map(|e| e.name.clone())
@@ -99,6 +100,7 @@ impl ThumbCache {
 
         self.progress_total = names.len();
         self.progress_done = 0;
+        self.request_models(backend, ctx, entries, gen);
         if names.is_empty() {
             return;
         }
@@ -118,7 +120,7 @@ impl ThumbCache {
             let mut handles = Vec::new();
 
             backend
-                .stream_folder_thumbnails(&dir, names, fbcore::thumbs::TINY, |name, res| {
+                .stream_folder_thumbnails(&dir, names, fbcore::thumbs::TINY, || gen_ref.load(Ordering::SeqCst) == gen, |name, res| {
                     if gen_ref.load(Ordering::SeqCst) != gen {
                         return;
                     }
@@ -185,7 +187,7 @@ impl ThumbCache {
 
             let mut sharp_handles = Vec::new();
             backend
-                .stream_folder_thumbnails(&dir, ok_names, fbcore::thumbs::SHARP, |name, res| {
+                .stream_folder_thumbnails(&dir, ok_names, fbcore::thumbs::SHARP, || gen_ref.load(Ordering::SeqCst) == gen, |name, res| {
                     if gen_ref.load(Ordering::SeqCst) != gen {
                         return;
                     }
@@ -219,6 +221,51 @@ impl ThumbCache {
                 .await;
             for h in sharp_handles {
                 let _ = h.await;
+            }
+        });
+    }
+
+    /// STL / OBJ previews are drawn here: fbcore has no mesh renderer.
+    fn request_models(&mut self, backend: &Backend, ctx: &Context, entries: &[FileEntry], gen: u64) {
+        const MAX_BYTES: u64 = 50 * 1024 * 1024;
+        let models: Vec<(String, bool)> = entries
+            .iter()
+            .filter(|e| !e.is_dir && e.kind == FileKind::Model3d && !self.textures.contains_key(&e.rel_path))
+            .filter_map(|e| {
+                let name = e.name.to_ascii_lowercase();
+                let stl = name.ends_with(".stl");
+                (stl || name.ends_with(".obj")).then(|| (e.rel_path.clone(), stl))
+            })
+            .collect();
+        if models.is_empty() {
+            return;
+        }
+        let backend = backend.clone();
+        let tx = self.tx.clone();
+        let gen_ref = self.generation.clone();
+        let ctx = ctx.clone();
+        backend.rt.clone().spawn_blocking(move || {
+            for (key, stl) in models {
+                if gen_ref.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                let full = backend.full_path(&key);
+                if std::fs::metadata(&full).map_or(true, |m| m.len() > MAX_BYTES) {
+                    continue;
+                }
+                let Ok(bytes) = std::fs::read(&full) else {
+                    continue;
+                };
+                let parsed = if stl { parse_stl(&bytes) } else { parse_obj(&bytes) };
+                if let Ok(mesh) = parsed {
+                    let _ = tx.send(ThumbMsg::Ready {
+                        generation: gen,
+                        key,
+                        sharp: true,
+                        image: render_thumbnail(mesh, 320),
+                    });
+                    ctx.request_repaint();
+                }
             }
         });
     }
@@ -269,7 +316,7 @@ impl ThumbCache {
             let mut handles = Vec::new();
 
             backend
-                .stream_archive_thumbnails(&archive, &sub, names, fbcore::thumbs::TINY, |name, res| {
+                .stream_archive_thumbnails(&archive, &sub, names, fbcore::thumbs::TINY, || gen_ref.load(Ordering::SeqCst) == gen, |name, res| {
                     if gen_ref.load(Ordering::SeqCst) != gen {
                         return;
                     }
@@ -336,7 +383,7 @@ impl ThumbCache {
 
             let mut sharp_handles = Vec::new();
             backend
-                .stream_archive_thumbnails(&archive, &sub, ok_names, fbcore::thumbs::SHARP, |name, res| {
+                .stream_archive_thumbnails(&archive, &sub, ok_names, fbcore::thumbs::SHARP, || gen_ref.load(Ordering::SeqCst) == gen, |name, res| {
                     if gen_ref.load(Ordering::SeqCst) != gen {
                         return;
                     }

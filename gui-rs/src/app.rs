@@ -24,7 +24,7 @@ use crate::viewers::image::{ImageAction, ImageViewer};
 use crate::viewers::library::{show_library_grid, LibraryAction};
 use crate::viewers::media::{MediaAction, MediaViewer};
 use crate::viewers::model3d::{parse_obj, parse_stl, Mesh3d, Model3dViewer, ModelAction};
-use crate::viewers::pdf::{PdfAction, PdfViewer};
+use crate::viewers::pdf::{ArchiveOrigin, PdfAction, PdfViewer, TempPdf};
 use crate::viewers::text::{TextAction, TextViewer};
 
 enum Viewer {
@@ -46,6 +46,26 @@ enum FileDialogOp {
     Delete { entry: FileEntry },
 }
 
+fn is_delimited(path: &str) -> bool {
+    let l = path.to_ascii_lowercase();
+    l.ends_with(".csv") || l.ends_with(".tsv")
+}
+
+/// Web-compatible annotation keys: 1-5 stars, colour initials, `s` to clear the colour.
+const COLOR_KEYS: &[(Key, &str)] = &[
+    (Key::B, "blue"),
+    (Key::R, "red"),
+    (Key::G, "green"),
+    (Key::W, "white"),
+    (Key::L, "black"),
+    (Key::O, "orange"),
+    (Key::P, "purple"),
+    (Key::Y, "yellow"),
+    (Key::S, ""),
+];
+
+const STAR_KEYS: &[Key] = &[Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5];
+
 enum Msg {
     BrowseDone(Result<(String, Vec<FileEntry>), String>),
     SearchDone(Result<(Vec<SearchHit>, bool), String>),
@@ -66,9 +86,12 @@ enum Msg {
     EpubLoaded(String, Result<EpubBook, String>),
     EpubCoverLoaded(String, Result<ColorImage, String>),
     TextLoaded(String, Result<String, String>),
+    SheetsLoaded(String, Result<crate::office::Sheets, String>),
     ArchiveLoaded(String, String, Result<Vec<ArchiveItem>, String>),
     ArchiveEntryImage(String, String, String, Result<(ColorImage, Vec<u8>), String>),
     ArchiveEntryText(String, String, Result<String, String>),
+    /// Archive path, entry path, extracted copy and its page count
+    ArchivePdfReady(String, String, Result<(TempPdf, usize), String>),
     ArchiveEntryPanels(String, String, Result<PanelDetection, String>),
     VideoInfoLoaded(String, VideoInfo),
     VideoFrameLoaded(String, Result<ColorImage, String>),
@@ -91,6 +114,7 @@ pub struct FileBrowserApp {
     is_fullscreen: bool,
     /// `Z` full-page zen fullscreen mode (remembers panel state before hiding chrome)
     zen_zoom: bool,
+    show_help: bool,
     saved_panels: (bool, bool, bool),
 
     current_dir: String,
@@ -134,6 +158,7 @@ impl FileBrowserApp {
             show_toc: false,
             is_fullscreen: false,
             zen_zoom: false,
+            show_help: false,
             saved_panels: (true, true, false),
             current_dir: String::new(),
             entries: Vec::new(),
@@ -292,6 +317,28 @@ impl FileBrowserApp {
                     }
                 });
             }
+            FileKind::Table if !is_delimited(&path) => {
+                self.viewer = Viewer::Text(TextViewer::new(path.clone(), kind));
+                let full = b.full_path(&path).to_string_lossy().into_owned();
+                self.spawn(Some(ctx), async move {
+                    let res = tokio::task::spawn_blocking(move || crate::office::read_sheets(&full))
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r);
+                    let _ = tx.send(Msg::SheetsLoaded(path, res));
+                });
+            }
+            FileKind::Presentation if path.to_ascii_lowercase().ends_with(".pptx") => {
+                self.viewer = Viewer::Text(TextViewer::new(path.clone(), kind));
+                let full = b.full_path(&path).to_string_lossy().into_owned();
+                self.spawn(Some(ctx), async move {
+                    let res = tokio::task::spawn_blocking(move || crate::office::pptx_text(&full))
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r);
+                    let _ = tx.send(Msg::TextLoaded(path, res));
+                });
+            }
             FileKind::Code | FileKind::Text | FileKind::Notebook | FileKind::Table | FileKind::Subtitle => {
                 self.viewer = Viewer::Text(TextViewer::new(path.clone(), kind));
                 let is_docx = path.to_ascii_lowercase().ends_with(".docx");
@@ -395,6 +442,81 @@ impl FileBrowserApp {
         }
     }
 
+    fn step_sibling_comic(&mut self, delta: isize, ctx: &Context) {
+        let Viewer::Comic(comic) = &self.viewer else {
+            return;
+        };
+        let comics: Vec<FileEntry> = self
+            .sidebar
+            .filtered_sorted(&self.entries)
+            .into_iter()
+            .filter(|e| e.kind == FileKind::Comic)
+            .collect();
+        let next = comics
+            .iter()
+            .position(|e| e.rel_path == comic.path)
+            .and_then(|pos| pos.checked_add_signed(delta))
+            .and_then(|i| comics.get(i));
+        if let Some(entry) = next.cloned() {
+            self.open_file(entry, ctx);
+        }
+    }
+
+    /// Arrow-key selection, Enter to open and annotation keys in the library view.
+    /// Returns true when the key press was used up.
+    fn library_keys(&mut self, ctx: &Context) -> bool {
+        let (step, open, stars, color) = ctx.input(|i| {
+            if i.modifiers.ctrl || i.modifiers.alt {
+                return (0, false, None, None);
+            }
+            let step = i.key_pressed(Key::ArrowDown) as isize + i.key_pressed(Key::ArrowRight) as isize
+                - i.key_pressed(Key::ArrowUp) as isize
+                - i.key_pressed(Key::ArrowLeft) as isize;
+            let stars = STAR_KEYS.iter().position(|k| i.key_pressed(*k)).map(|n| n as u8 + 1);
+            let color = COLOR_KEYS.iter().find(|(k, _)| i.key_pressed(*k)).map(|(_, c)| *c);
+            (step, i.key_pressed(Key::Enter), stars, color)
+        });
+        let visible = self.sidebar.filtered_sorted(&self.entries);
+        let current = self
+            .selected_file
+            .as_ref()
+            .and_then(|s| visible.iter().position(|e| e.rel_path == s.rel_path));
+        if step != 0 && !visible.is_empty() {
+            let next = current.map_or(0, |p| p.saturating_add_signed(step).min(visible.len() - 1));
+            let entry = visible[next].clone();
+            let ann = self.annotations.get(&entry.rel_path).cloned();
+            self.inspector.sync_for_file(&entry.rel_path, ann.as_ref());
+            self.status_msg = format!("Selected {}", entry.name);
+            self.selected_file = Some(entry);
+            return true;
+        }
+        let Some(entry) = current.map(|p| visible[p].clone()) else {
+            return false;
+        };
+        if open {
+            self.open_file(entry, ctx);
+            return true;
+        }
+        if stars.is_none() && color.is_none() {
+            return false;
+        }
+        let path = entry.rel_path;
+        let old = self.annotations.get(&path);
+        let comment = old.and_then(|a| a.comment.clone()).unwrap_or_default();
+        let stars = stars.or_else(|| old.and_then(|a| a.stars));
+        let color = match color {
+            Some(c) => (!c.is_empty()).then(|| c.to_string()),
+            None => old.and_then(|a| a.color.clone()),
+        };
+        let b = self.backend.clone();
+        let tx = self.tx.clone();
+        self.spawn(Some(ctx), async move {
+            let res = b.save_annotation(&path, &comment, stars, color.as_deref()).await;
+            let _ = tx.send(Msg::AnnotationSaved(path, res));
+        });
+        true
+    }
+
     fn step_sibling_image(&mut self, delta: isize, ctx: &Context) {
         let visible = self.sidebar.filtered_sorted(&self.entries);
         let imgs: Vec<FileEntry> = visible
@@ -469,6 +591,83 @@ impl FileBrowserApp {
         let next = (pos as isize + delta).clamp(0, items.len() as isize - 1) as usize;
         if next != pos {
             self.open_file(items[next].clone(), ctx);
+        }
+    }
+
+    fn open_archive_pdf(&mut self, path: String, entry_path: String, res: Result<(TempPdf, usize), String>) {
+        // Ignore an extraction the user has since moved away from
+        let wanted = matches!(&self.viewer, Viewer::Archive(v)
+            if v.path == path && v.full_preview && v.preview_entry.as_deref() == Some(entry_path.as_str()));
+        if !wanted {
+            return;
+        }
+        let Viewer::Archive(mut archive) = std::mem::replace(&mut self.viewer, Viewer::Library) else {
+            return;
+        };
+        match res {
+            Ok((file, pages)) => {
+                let mut pdf = PdfViewer::new(file.0.to_string_lossy().into_owned());
+                pdf.set_total_pages(pages);
+                pdf.origin = Some(ArchiveOrigin { viewer: Box::new(archive), entry_path, _file: file });
+                self.viewer = Viewer::Pdf(pdf);
+            }
+            Err(message) => {
+                let name = entry_path.rsplit('/').next().unwrap_or(&entry_path).to_string();
+                archive.preview = ArchivePreview::Error { name, message };
+                self.viewer = Viewer::Archive(archive);
+            }
+        }
+    }
+
+    /// Leave a PDF opened from an archive. Returns false if there is no archive to go back to.
+    fn back_to_archive(&mut self) -> bool {
+        let Viewer::Pdf(pdf) = &mut self.viewer else {
+            return false;
+        };
+        let Some(origin) = pdf.origin.take() else {
+            return false;
+        };
+        let mut archive = *origin.viewer;
+        archive.full_preview = false;
+        archive.preview = ArchivePreview::None;
+        self.viewer = Viewer::Archive(archive);
+        true
+    }
+
+    /// `N` / `P`: next or previous PDF, inside the archive or in the current folder.
+    fn step_sibling_pdf(&mut self, delta: isize, ctx: &Context) {
+        let Viewer::Pdf(pdf) = &self.viewer else {
+            return;
+        };
+        if let Some(origin) = &pdf.origin {
+            let Some(item) = origin.viewer.sibling_pdf(&origin.entry_path, delta) else {
+                return;
+            };
+            let entry_path = crate::types::join_rel(&origin.viewer.sub_path, &item.name);
+            self.back_to_archive();
+            let Viewer::Archive(v) = &mut self.viewer else {
+                return;
+            };
+            v.full_preview = true;
+            v.preview_entry = Some(entry_path.clone());
+            v.preview = ArchivePreview::Loading(item.name);
+            let path = v.path.clone();
+            self.dispatch_archive_action(path, ArchiveAction::PreviewEntry { entry_path, kind: FileKind::Pdf }, ctx);
+            return;
+        }
+        let pdfs: Vec<FileEntry> = self
+            .sidebar
+            .filtered_sorted(&self.entries)
+            .into_iter()
+            .filter(|e| e.kind == FileKind::Pdf)
+            .collect();
+        let next = pdfs
+            .iter()
+            .position(|e| e.rel_path == pdf.path)
+            .and_then(|pos| pos.checked_add_signed(delta))
+            .and_then(|i| pdfs.get(i));
+        if let Some(entry) = next.cloned() {
+            self.open_file(entry, ctx);
         }
     }
 
@@ -804,6 +1003,19 @@ impl FileBrowserApp {
                         }
                     }
                 }
+                Msg::SheetsLoaded(path, res) => {
+                    if let Viewer::Text(v) = &mut self.viewer {
+                        if v.path == path {
+                            match res {
+                                Ok(sheets) => v.set_sheets(sheets),
+                                Err(e) => {
+                                    v.loading = false;
+                                    v.error = Some(e);
+                                }
+                            }
+                        }
+                    }
+                }
                 Msg::ArchiveLoaded(path, sub, res) => {
                     if let Viewer::Archive(v) = &mut self.viewer {
                         if v.path == path {
@@ -841,6 +1053,7 @@ impl FileBrowserApp {
                         }
                     }
                 }
+                Msg::ArchivePdfReady(path, entry_path, res) => self.open_archive_pdf(path, entry_path, res),
                 Msg::ArchiveEntryPanels(path, entry_path, res) => {
                     if let Viewer::Archive(v) = &mut self.viewer {
                         if v.path == path {
@@ -988,9 +1201,20 @@ impl FileBrowserApp {
         let mut step_next = false;
         let mut page_next = false;
         let mut page_prev = false;
+        let mut pdf_step = 0isize;
+        let mut leave_pdf = false;
 
         let mut toggle_media_pause = false;
         let mut archive_pending: Option<(String, ArchiveAction)> = None;
+        if !ctx.wants_keyboard_input()
+            && matches!(self.viewer, Viewer::Library)
+            && self.dialog.is_none()
+            && !self.settings.open
+            && self.library_keys(ctx)
+        {
+            return;
+        }
+        let mut sibling = 0isize;
         ctx.input(|i| {
             if i.modifiers.ctrl && i.key_pressed(Key::O) {
                 open_folder = true;
@@ -1011,10 +1235,33 @@ impl FileBrowserApp {
                 toggle_zen = true;
             }
             if i.key_pressed(Key::Backspace) {
-                go_parent = true;
+                if matches!(&self.viewer, Viewer::Pdf(v) if v.origin.is_some()) {
+                    leave_pdf = true;
+                } else {
+                    go_parent = true;
+                }
+            }
+            if !i.modifiers.ctrl {
+                let step = i.key_pressed(Key::N) as isize - i.key_pressed(Key::P) as isize;
+                match &self.viewer {
+                    Viewer::Pdf(_) => pdf_step = step,
+                    Viewer::Comic(_) => sibling = step,
+                    // P alone still toggles panels on an archive image
+                    Viewer::Archive(_) => sibling = i.key_pressed(Key::N) as isize,
+                    _ => {}
+                }
+            }
+            if i.key_pressed(Key::Questionmark) {
+                self.show_help = !self.show_help;
+            }
+            if i.key_pressed(Key::Slash) && !i.modifiers.shift {
+                self.sidebar.focus_search = true;
+                self.show_left = true;
             }
             if i.key_pressed(Key::Escape) {
-                if self.settings.open {
+                if self.show_help {
+                    self.show_help = false;
+                } else if self.settings.open {
                     self.settings.open = false;
                 } else if self.dialog.is_some() {
                     self.dialog = None;
@@ -1031,6 +1278,8 @@ impl FileBrowserApp {
                         v.exit_panel_mode();
                     } else if self.zen_zoom {
                         exit_zen = true;
+                    } else if v.origin.is_some() {
+                        leave_pdf = true;
                     } else {
                         self.viewer = Viewer::Library;
                     }
@@ -1063,10 +1312,11 @@ impl FileBrowserApp {
                     step_next = true;
                 }
             }
-            if i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::J) {
+            let reading = matches!(self.viewer, Viewer::Comic(_) | Viewer::Pdf(_) | Viewer::Image(_));
+            if i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::J) || (reading && i.key_pressed(Key::D)) {
                 step_next = true;
             }
-            if i.key_pressed(Key::ArrowLeft) || i.key_pressed(Key::K) {
+            if i.key_pressed(Key::ArrowLeft) || i.key_pressed(Key::K) || (reading && i.key_pressed(Key::A)) {
                 step_prev = true;
             }
             if i.key_pressed(Key::M) && !i.modifiers.ctrl {
@@ -1141,18 +1391,8 @@ impl FileBrowserApp {
                 }
             }
             if i.key_pressed(Key::D) {
-                match &mut self.viewer {
-                    Viewer::Comic(v) => {
-                        v.double_page = !v.double_page;
-                        v.panel_mode = false;
-                    }
-                    Viewer::Pdf(v) => {
-                        v.double_page = !v.double_page;
-                        v.panel_mode = false;
-                    }
-                    Viewer::Epub(v) => v.double_chapter = !v.double_chapter,
-                    Viewer::Image(v) => v.double_mode = !v.double_mode,
-                    _ => {}
+                if let Viewer::Epub(v) = &mut self.viewer {
+                    v.double_chapter = !v.double_chapter;
                 }
             }
             if i.key_pressed(Key::C) {
@@ -1165,7 +1405,6 @@ impl FileBrowserApp {
             if i.key_pressed(Key::P) {
                 match &mut self.viewer {
                     Viewer::Comic(v) => v.toggle_zoom(),
-                    Viewer::Pdf(v) => v.toggle_zoom(),
                     Viewer::Archive(v) => v.toggle_panel_mode(),
                     _ => {}
                 }
@@ -1216,6 +1455,23 @@ impl FileBrowserApp {
         }
         if go_parent {
             self.navigate_parent(ctx);
+        }
+        if leave_pdf {
+            self.back_to_archive();
+        }
+        if sibling != 0 {
+            match &mut self.viewer {
+                Viewer::Archive(v) => {
+                    if let Some(a) = v.step_sibling(sibling) {
+                        archive_pending = Some((v.path.clone(), a));
+                    }
+                }
+                Viewer::Comic(_) => self.step_sibling_comic(sibling, ctx),
+                _ => {}
+            }
+        }
+        if pdf_step != 0 {
+            self.step_sibling_pdf(pdf_step, ctx);
         }
         if toggle_media_pause {
             if let Viewer::Media(v) = &mut self.viewer {
@@ -1304,8 +1560,23 @@ impl FileBrowserApp {
             ArchiveAction::PreviewEntry { entry_path, kind } => {
                 let b = self.backend.clone();
                 let tx = self.tx.clone();
-                let name = entry_path.rsplit('/').next().unwrap_or(&entry_path).to_string();
+                let name = entry_path.rsplit(['/', '\\']).next().unwrap_or(&entry_path).to_string();
+                // A PDF opened full view gets the real PDF viewer; the split pane shows page 1
+                let open_pdf = kind == FileKind::Pdf
+                    && matches!(&self.viewer, Viewer::Archive(v) if v.full_preview);
                 self.spawn(Some(ctx), async move {
+                    if open_pdf {
+                        let res = async {
+                            let raw = b.archive_file(&path, &entry_path).await?;
+                            let file = TempPdf(Backend::archive_pdf_dir().join(fbcore::util::unique_name(&name)));
+                            std::fs::write(&file.0, &raw).map_err(|e| e.to_string())?;
+                            let pages = b.pdf_info(&file.0.to_string_lossy()).await?;
+                            Ok((file, pages))
+                        }
+                        .await;
+                        let _ = tx.send(Msg::ArchivePdfReady(path, entry_path, res));
+                        return;
+                    }
                     match b.archive_file(&path, &entry_path).await {
                         Ok(raw) => {
                             if kind == FileKind::Image {
@@ -1512,6 +1783,9 @@ impl eframe::App for FileBrowserApp {
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("?").on_hover_text("Keys for this page (?)").clicked() {
+                            self.show_help = !self.show_help;
+                        }
                         if ui.button("⚙ Settings").clicked() {
                             self.settings.open = true;
                             let b = self.backend.clone();
@@ -1873,7 +2147,13 @@ impl eframe::App for FileBrowserApp {
                         });
                     }
                     PdfAction::ToggleToc => self.show_toc = !self.show_toc,
+                    PdfAction::BackToArchive => {
+                        self.back_to_archive();
+                    }
+                    PdfAction::Sibling(delta) => self.step_sibling_pdf(delta, ctx),
                     PdfAction::OpenExternal => {
+                        // For a PDF inside an archive, open the archive rather than the temp copy
+                        let path = v.origin.as_ref().map(|o| o.viewer.path.clone()).unwrap_or(path);
                         let b = self.backend.clone();
                         self.spawn(Some(ctx), async move {
                             let _ = b.open_external(&path).await;
@@ -1966,6 +2246,22 @@ impl eframe::App for FileBrowserApp {
         });
 
         // Settings modal & file op dialogs
+        if self.show_help {
+            use crate::panels::help::*;
+            let (title, rows) = match &self.viewer {
+                Viewer::Library => ("Folder", LIBRARY),
+                Viewer::Comic(_) => ("Comic", COMIC),
+                Viewer::Pdf(_) => ("PDF", PDF),
+                Viewer::Epub(_) => ("E-book", EPUB),
+                Viewer::Archive(_) => ("Archive", ARCHIVE),
+                Viewer::Image(_) => ("Image", IMAGE),
+                Viewer::Media(_) => ("Video / audio", MEDIA),
+                Viewer::Text(_) => ("Text", OTHER),
+                Viewer::Model3d(_) => ("3D model (drag to rotate, wheel to zoom)", OTHER),
+                Viewer::Unsupported(_) => ("File", OTHER),
+            };
+            show_help(ctx, &mut self.show_help, title, rows);
+        }
         match show_settings_modal(ctx, &palette, self.theme, &mut self.settings, &root_dir) {
             SettingsAction::None => {}
             SettingsAction::PickRootFolder => self.open_folder_dialog(ctx),

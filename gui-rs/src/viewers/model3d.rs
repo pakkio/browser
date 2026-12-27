@@ -268,6 +268,50 @@ impl Model3dViewer {
     }
 }
 
+/// A still picture of the mesh, `size` pixels square, for thumbnails.
+pub fn render_thumbnail(mut mesh: Mesh3d, size: usize) -> ColorImage {
+    mesh.normalize_bounds();
+    let mut img = ColorImage::new([size, size], Color32::from_rgb(24, 26, 38));
+    let mut depth = vec![f32::NEG_INFINITY; size * size];
+    let (sy, cy) = 0.65f32.sin_cos();
+    let (sp, cp) = 0.45f32.sin_cos();
+    let light = Vec3::new(0.45, 0.75, 0.6).normalize();
+    let half = size as f32 / 2.0;
+    for tri in &mesh.triangles {
+        let v = tri.map(|v| {
+            let x = v.x * cy - v.z * sy;
+            let z = v.x * sy + v.z * cy;
+            Vec3::new(x, v.y * cp - z * sp, v.y * sp + z * cp)
+        });
+        let shade = v[1].sub(v[0]).cross(v[2].sub(v[0])).normalize().dot(light).abs() * 0.78 + 0.22;
+        let color = Color32::from_rgb((130.0 * shade) as u8, (140.0 * shade) as u8, (242.0 * shade.min(1.0)) as u8);
+        // 0.55 keeps the whole bounding cube inside the picture
+        let p = v.map(|v| (half + v.x * half * 0.55, half - v.y * half * 0.55));
+        let area = (p[1].0 - p[0].0) * (p[2].1 - p[0].1) - (p[2].0 - p[0].0) * (p[1].1 - p[0].1);
+        if area.abs() < 1e-6 {
+            continue;
+        }
+        let low = |a: f32, b: f32, c: f32| a.min(b).min(c).floor().max(0.0) as usize;
+        let high = |a: f32, b: f32, c: f32| (a.max(b).max(c).ceil().max(0.0) as usize).min(size - 1);
+        for y in low(p[0].1, p[1].1, p[2].1)..=high(p[0].1, p[1].1, p[2].1) {
+            for x in low(p[0].0, p[1].0, p[2].0)..=high(p[0].0, p[1].0, p[2].0) {
+                let at = (x as f32 + 0.5, y as f32 + 0.5);
+                let edge = |a: (f32, f32), b: (f32, f32)| ((b.0 - a.0) * (at.1 - a.1) - (at.0 - a.0) * (b.1 - a.1)) / area;
+                let w = [edge(p[1], p[2]), edge(p[2], p[0]), edge(p[0], p[1])];
+                if w.iter().any(|w| *w < 0.0) {
+                    continue;
+                }
+                let z = w[0] * v[0].z + w[1] * v[1].z + w[2] * v[2].z;
+                if z > depth[y * size + x] {
+                    depth[y * size + x] = z;
+                    img.pixels[y * size + x] = color;
+                }
+            }
+        }
+    }
+    img
+}
+
 /// Parse binary or ASCII STL bytes into a `Mesh3d`.
 pub fn parse_stl(bytes: &[u8]) -> Result<Mesh3d, String> {
     if bytes.len() >= 84 {
@@ -364,6 +408,13 @@ pub fn parse_obj(bytes: &[u8]) -> Result<Mesh3d, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thumbnail_draws_the_mesh() {
+        let mesh = parse_obj(b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+        let img = render_thumbnail(mesh, 64);
+        assert!(img.pixels.iter().any(|p| *p != img.pixels[0]));
+    }
 
     #[test]
     fn parses_ascii_stl_and_obj() {
