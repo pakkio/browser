@@ -276,10 +276,30 @@ impl Backend {
     }
 
     pub async fn open_external(&self, rel_path: &str) -> Result<(), String> {
-        let _ = self
-            .call_json(Method::POST, "/api/open-file", Some(json!({ "filePath": rel_path })))
-            .await?;
-        Ok(())
+        let full = self.full_path(rel_path);
+        if !full.exists() {
+            return Err("File not found".into());
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let mut cmd = std::process::Command::new("cmd");
+            cmd.args(["/C", "start", ""])
+                .arg(&full)
+                .creation_flags(0x0800_0000)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            cmd.spawn().map_err(|e| e.to_string())?;
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = self
+                .call_json(Method::POST, "/api/open-file", Some(json!({ "filePath": rel_path })))
+                .await?;
+            Ok(())
+        }
     }
 
     pub async fn rename_file(&self, old_path: &str, new_name: &str) -> Result<String, String> {

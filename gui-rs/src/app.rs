@@ -72,6 +72,7 @@ enum Msg {
     ArchiveEntryPanels(String, String, Result<PanelDetection, String>),
     VideoInfoLoaded(String, VideoInfo),
     VideoFrameLoaded(String, Result<ColorImage, String>),
+    VideoSubtitleLoaded(String, String, String),
     ModelMeshLoaded(String, Result<Mesh3d, String>),
     BlendPreviewLoaded(String, Result<ColorImage, String>),
     SummaryLoaded(String, Result<AiSummaryResult, String>),
@@ -94,6 +95,7 @@ pub struct FileBrowserApp {
 
     current_dir: String,
     entries: Vec<FileEntry>,
+    dir_cache: HashMap<String, Vec<FileEntry>>,
     selected_file: Option<FileEntry>,
     pending_open_path: Option<String>,
     annotations: HashMap<String, Annotation>,
@@ -135,6 +137,7 @@ impl FileBrowserApp {
             saved_panels: (true, true, false),
             current_dir: String::new(),
             entries: Vec::new(),
+            dir_cache: HashMap::new(),
             selected_file: None,
             pending_open_path: None,
             annotations: HashMap::new(),
@@ -187,8 +190,29 @@ impl FileBrowserApp {
     }
 
     fn navigate_dir(&mut self, dir: String, ctx: Option<&Context>) {
-        self.loading_dir = true;
+        self.navigate_dir_opts(dir, ctx, false);
+    }
+
+    fn navigate_dir_opts(&mut self, dir: String, ctx: Option<&Context>, force_refresh: bool) {
         self.sidebar.recursive_results = None;
+        if !force_refresh {
+            if let Some(cached) = self.dir_cache.get(&dir).cloned() {
+                self.loading_dir = false;
+                self.current_dir = dir.clone();
+                self.entries = cached;
+                self.status_msg = format!("/{} — {} items (cached)", self.current_dir, self.entries.len());
+                if let Some(c) = ctx {
+                    self.thumbs.request_folder(&self.backend, c, &dir, &self.entries);
+                }
+                if let Some(target) = self.pending_open_path.take() {
+                    if let (Some(c), Some(found)) = (ctx, self.entries.iter().find(|e| e.rel_path == target).cloned()) {
+                        self.open_file(found, c);
+                    }
+                }
+                return;
+            }
+        }
+        self.loading_dir = true;
         self.status_msg = format!("Loading /{}...", dir);
         let b = self.backend.clone();
         let tx = self.tx.clone();
@@ -302,16 +326,37 @@ impl FileBrowserApp {
                 });
             }
             FileKind::Video | FileKind::Audio => {
-                self.viewer = Viewer::Media(MediaViewer::new(path.clone(), kind));
+                let full_path = self.backend.full_path(&path);
+                self.viewer = Viewer::Media(MediaViewer::new(path.clone(), full_path, kind));
                 if kind == FileKind::Video {
+                    // Find sibling .srt / .vtt subtitle file with matching stem
+                    let stem = entry
+                        .name
+                        .rsplit_once('.')
+                        .map(|(s, _)| s.to_ascii_lowercase())
+                        .unwrap_or_else(|| entry.name.to_ascii_lowercase());
+                    let matching_sub = self.entries.iter().find(|e| {
+                        e.kind == FileKind::Subtitle && {
+                            let l = e.name.to_ascii_lowercase();
+                            l.starts_with(&stem) && (l.ends_with(".srt") || l.ends_with(".vtt"))
+                        }
+                    });
+                    let sub_info = matching_sub.map(|e| (e.rel_path.clone(), e.name.clone()));
+
                     self.spawn(Some(ctx), async move {
                         let info = b.video_info(&path).await;
                         let _ = tx.send(Msg::VideoInfoLoaded(path.clone(), info));
-                        let frame = b
-                            .video_thumbnail(&path, None)
-                            .await
-                            .and_then(|raw| decode_color_image(&raw).ok_or_else(|| "Unable to decode frame".into()));
-                        let _ = tx.send(Msg::VideoFrameLoaded(path, frame));
+                        if let Some((sub_rel, sub_name)) = sub_info {
+                            if let Ok(raw) = b.read_file_bytes(&sub_rel).await {
+                                let txt = String::from_utf8_lossy(&raw).into_owned();
+                                let _ = tx.send(Msg::VideoSubtitleLoaded(path.clone(), sub_name, txt));
+                            }
+                        }
+                        if let Ok(raw) = b.video_thumbnail(&path, None).await {
+                            if let Some(img) = decode_color_image(&raw) {
+                                let _ = tx.send(Msg::VideoFrameLoaded(path, Ok(img)));
+                            }
+                        }
                     });
                 }
             }
@@ -406,6 +451,25 @@ impl FileBrowserApp {
                 .and_then(|bytes| decode_color_image(&bytes).ok_or_else(|| "Unable to decode pair image".into()));
             let _ = tx.send(Msg::PairImageLoaded(cur_path, pair_path, res));
         });
+    }
+
+    fn step_sibling_media(&mut self, delta: isize, ctx: &Context) {
+        let visible = self.sidebar.filtered_sorted(&self.entries);
+        let (cur_path, target_kind) = match &self.viewer {
+            Viewer::Media(v) => (v.path.clone(), v.kind),
+            _ => return,
+        };
+        let items: Vec<FileEntry> = visible
+            .into_iter()
+            .filter(|e| e.kind == target_kind)
+            .collect();
+        let Some(pos) = items.iter().position(|e| e.rel_path == cur_path) else {
+            return;
+        };
+        let next = (pos as isize + delta).clamp(0, items.len() as isize - 1) as usize;
+        if next != pos {
+            self.open_file(items[next].clone(), ctx);
+        }
     }
 
     fn switch_root(&mut self, folder: String, ctx: &Context) {
@@ -519,6 +583,7 @@ impl FileBrowserApp {
             match msg {
                 Msg::BrowseDone(Ok((dir, entries))) => {
                     self.loading_dir = false;
+                    self.dir_cache.insert(dir.clone(), entries.clone());
                     self.current_dir = dir.clone();
                     self.entries = entries;
                     self.status_msg = format!(
@@ -583,12 +648,13 @@ impl FileBrowserApp {
                 }
                 Msg::RootSwitched(Ok(new_root)) => {
                     self.settings.root_input = new_root.clone();
+                    self.dir_cache.clear();
                     self.thumbs.clear();
                     self.viewer = Viewer::Library;
                     self.selected_file = None;
                     self.log("INFO", format!("Switched root to {}", new_root));
                     self.load_annotations();
-                    self.navigate_dir(String::new(), Some(ctx));
+                    self.navigate_dir_opts(String::new(), Some(ctx), true);
                 }
                 Msg::RootSwitched(Err(e)) => {
                     self.status_msg = format!("Root switch failed: {}", e);
@@ -598,7 +664,8 @@ impl FileBrowserApp {
                     self.status_msg = info.clone();
                     self.log("INFO", info);
                     let dir = self.current_dir.clone();
-                    self.navigate_dir(dir, Some(ctx));
+                    self.dir_cache.remove(&dir);
+                    self.navigate_dir_opts(dir, Some(ctx), true);
                 }
                 Msg::FileOpDone(Err(e)) => {
                     self.status_msg = format!("Operation failed: {}", e);
@@ -787,18 +854,23 @@ impl FileBrowserApp {
                 Msg::VideoInfoLoaded(path, info) => {
                     if let Viewer::Media(v) = &mut self.viewer {
                         if v.path == path {
-                            v.loading_info = false;
-                            v.info = Some(info);
+                            v.set_info(info, ctx);
                         }
                     }
                 }
                 Msg::VideoFrameLoaded(path, res) => {
                     if let Viewer::Media(v) = &mut self.viewer {
                         if v.path == path {
-                            match res {
-                                Ok(img) => v.set_frame(ctx, img),
-                                Err(_) => v.loading_frame = false,
+                            if let Ok(img) = res {
+                                v.set_preview_frame(ctx, img);
                             }
+                        }
+                    }
+                }
+                Msg::VideoSubtitleLoaded(path, name, raw) => {
+                    if let Viewer::Media(v) = &mut self.viewer {
+                        if v.path == path {
+                            v.set_subtitles(name, &raw);
                         }
                     }
                 }
@@ -917,6 +989,7 @@ impl FileBrowserApp {
         let mut page_next = false;
         let mut page_prev = false;
 
+        let mut toggle_media_pause = false;
         let mut archive_pending: Option<(String, ArchiveAction)> = None;
         ctx.input(|i| {
             if i.modifiers.ctrl && i.key_pressed(Key::O) {
@@ -983,11 +1056,28 @@ impl FileBrowserApp {
             if i.key_pressed(Key::PageUp) {
                 page_prev = true;
             }
-            if i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::Space) || i.key_pressed(Key::J) {
+            if i.key_pressed(Key::Space) {
+                if matches!(self.viewer, Viewer::Media(_)) {
+                    toggle_media_pause = true;
+                } else {
+                    step_next = true;
+                }
+            }
+            if i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::J) {
                 step_next = true;
             }
             if i.key_pressed(Key::ArrowLeft) || i.key_pressed(Key::K) {
                 step_prev = true;
+            }
+            if i.key_pressed(Key::M) && !i.modifiers.ctrl {
+                if let Viewer::Media(v) = &mut self.viewer {
+                    v.toggle_mute();
+                }
+            }
+            if i.key_pressed(Key::S) && !i.modifiers.ctrl {
+                if let Viewer::Media(v) = &mut self.viewer {
+                    v.toggle_subtitles();
+                }
             }
             if i.key_pressed(Key::Period) {
                 match &mut self.viewer {
@@ -1127,13 +1217,19 @@ impl FileBrowserApp {
         if go_parent {
             self.navigate_parent(ctx);
         }
-        // PageDown / PageUp always advance/retreat a whole page or sibling image (staying full-screen in Z mode)
+        if toggle_media_pause {
+            if let Viewer::Media(v) = &mut self.viewer {
+                v.toggle_pause(ctx);
+            }
+        }
+        // PageDown / PageUp always advance/retreat a whole page or sibling image/movie (staying full-screen in Z mode)
         if page_next {
             match &mut self.viewer {
                 Viewer::Comic(v) => v.next_whole_page(),
                 Viewer::Pdf(v) => v.next_whole_page(),
                 Viewer::Epub(v) => v.next_chapter(),
                 Viewer::Image(_) => self.step_sibling_image(1, ctx),
+                Viewer::Media(_) => self.step_sibling_media(1, ctx),
                 Viewer::Archive(v) => {
                     if let Some(a) = v.step_sibling(1) {
                         archive_pending = Some((v.path.clone(), a));
@@ -1148,6 +1244,7 @@ impl FileBrowserApp {
                 Viewer::Pdf(v) => v.prev_whole_page(),
                 Viewer::Epub(v) => v.prev_chapter(),
                 Viewer::Image(_) => self.step_sibling_image(-1, ctx),
+                Viewer::Media(_) => self.step_sibling_media(-1, ctx),
                 Viewer::Archive(v) => {
                     if let Some(a) = v.step_sibling(-1) {
                         archive_pending = Some((v.path.clone(), a));
@@ -1162,6 +1259,7 @@ impl FileBrowserApp {
                 Viewer::Pdf(v) => v.next_page(),
                 Viewer::Epub(v) => v.next_chapter(),
                 Viewer::Image(_) => self.step_sibling_image(1, ctx),
+                Viewer::Media(v) => v.seek_relative(10.0, ctx),
                 Viewer::Archive(v) => {
                     let act = if v.in_panel_mode() { v.next_panel() } else { v.step_sibling(1) };
                     if let Some(a) = act {
@@ -1177,6 +1275,7 @@ impl FileBrowserApp {
                 Viewer::Pdf(v) => v.prev_page(),
                 Viewer::Epub(v) => v.prev_chapter(),
                 Viewer::Image(_) => self.step_sibling_image(-1, ctx),
+                Viewer::Media(v) => v.seek_relative(-10.0, ctx),
                 Viewer::Archive(v) => {
                     let act = if v.in_panel_mode() { v.prev_panel() } else { v.step_sibling(-1) };
                     if let Some(a) = act {
@@ -1545,7 +1644,9 @@ impl eframe::App for FileBrowserApp {
                         }
                         SidebarAction::Refresh => {
                             let d = self.current_dir.clone();
-                            self.navigate_dir(d, Some(ctx));
+                            self.dir_cache.remove(&d);
+                            self.thumbs.clear();
+                            self.navigate_dir_opts(d, Some(ctx), true);
                         }
                     }
                 });
@@ -1652,25 +1753,8 @@ impl eframe::App for FileBrowserApp {
                         }
                     }
                     TocTarget::VideoTime(secs) => {
-                        let req = if let Viewer::Media(v) = &mut self.viewer {
-                            let path = v.path.clone();
-                            let dur = v.info.as_ref().map(|i| i.duration).unwrap_or(0.0);
-                            let frac = if dur > 0.0 { Some(secs / dur) } else { None };
-                            let _ = v.seek_to(secs);
-                            Some((path, frac))
-                        } else {
-                            None
-                        };
-                        if let Some((path, frac)) = req {
-                            let b = self.backend.clone();
-                            let tx = self.tx.clone();
-                            self.spawn(Some(ctx), async move {
-                                let res = b
-                                    .video_thumbnail(&path, frac)
-                                    .await
-                                    .and_then(|raw| decode_color_image(&raw).ok_or_else(|| "Frame decode failed".into()));
-                                let _ = tx.send(Msg::VideoFrameLoaded(path, res));
-                            });
+                        if let Viewer::Media(v) = &mut self.viewer {
+                            v.seek_to(secs, ctx);
                         }
                     }
                 }
@@ -1830,21 +1914,8 @@ impl eframe::App for FileBrowserApp {
             }
             Viewer::Media(v) => {
                 let path = v.path.clone();
-                let dur = v.info.as_ref().map(|i| i.duration).unwrap_or(0.0);
-                match v.show(ui, &palette) {
+                match v.show(ui, &palette, zen_zoom) {
                     MediaAction::None => {}
-                    MediaAction::RequestFrame(secs) => {
-                        let frac = if dur > 0.0 { Some(secs / dur) } else { None };
-                        let b = self.backend.clone();
-                        let tx = self.tx.clone();
-                        self.spawn(Some(ctx), async move {
-                            let res = b
-                                .video_thumbnail(&path, frac)
-                                .await
-                                .and_then(|raw| decode_color_image(&raw).ok_or_else(|| "Unable to decode frame".into()));
-                            let _ = tx.send(Msg::VideoFrameLoaded(path, res));
-                        });
-                    }
                     MediaAction::ToggleToc => self.show_toc = !self.show_toc,
                     MediaAction::OpenExternal => {
                         let b = self.backend.clone();

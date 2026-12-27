@@ -6,4 +6,5 @@ pub mod library;
 pub mod media;
 pub mod model3d;
 pub mod pdf;
+pub mod player;
 pub mod text;

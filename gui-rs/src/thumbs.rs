@@ -6,11 +6,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 
 use egui::{ColorImage, Context, TextureHandle, TextureOptions};
+use tokio::sync::Semaphore;
 
 use crate::backend::Backend;
 use crate::types::{join_rel, ArchiveItem, FileEntry, FileKind};
 
-const MAX_TEXTURES: usize = 500;
+const MAX_TEXTURES: usize = 2000;
+const UPLOAD_PER_FRAME: usize = 64;
 
 enum ThumbMsg {
     Ready {
@@ -32,6 +34,7 @@ enum ThumbMsg {
 pub struct ThumbCache {
     textures: HashMap<String, (TextureHandle, bool)>,
     corrupted: HashMap<String, String>,
+    failed: HashSet<String>,
     order: VecDeque<String>,
     pending: HashSet<String>,
     progress_total: usize,
@@ -47,6 +50,7 @@ impl Default for ThumbCache {
         Self {
             textures: HashMap::new(),
             corrupted: HashMap::new(),
+            failed: HashSet::new(),
             order: VecDeque::new(),
             pending: HashSet::new(),
             progress_total: 0,
@@ -89,6 +93,7 @@ impl ThumbCache {
             .iter()
             .filter(|e| !e.is_dir && e.kind.has_thumbnail())
             .filter(|e| !matches!(self.textures.get(&e.rel_path), Some((_, true))))
+            .filter(|e| !self.failed.contains(&e.rel_path))
             .map(|e| e.name.clone())
             .collect();
 
@@ -108,7 +113,10 @@ impl ThumbCache {
         let ctx = ctx.clone();
 
         backend.rt.clone().spawn(async move {
+            let decode_slots = Arc::new(Semaphore::new(8));
             let mut ok_names: Vec<String> = Vec::new();
+            let mut handles = Vec::new();
+
             backend
                 .stream_folder_thumbnails(&dir, names, fbcore::thumbs::TINY, |name, res| {
                     if gen_ref.load(Ordering::SeqCst) != gen {
@@ -117,21 +125,41 @@ impl ThumbCache {
                     let key = join_rel(&dir, &name);
                     match res {
                         Ok(raw) => {
-                            if let Some(img) = decode_color_image(&raw) {
-                                ok_names.push(name);
-                                let _ = tx.send(ThumbMsg::Ready {
-                                    generation: gen,
-                                    key,
-                                    sharp: false,
-                                    image: img,
-                                });
-                            } else {
-                                let _ = tx.send(ThumbMsg::Failed {
-                                    generation: gen,
-                                    key,
-                                    corrupted_reason: None,
-                                });
-                            }
+                            ok_names.push(name);
+                            let slots = decode_slots.clone();
+                            let tx = tx.clone();
+                            let gen_ref = gen_ref.clone();
+                            let ctx = ctx.clone();
+                            handles.push(tokio::spawn(async move {
+                                let Ok(_permit) = slots.acquire_owned().await else {
+                                    return;
+                                };
+                                if gen_ref.load(Ordering::SeqCst) != gen {
+                                    return;
+                                }
+                                let decoded = tokio::task::spawn_blocking(move || decode_color_image(&raw))
+                                    .await
+                                    .ok()
+                                    .flatten();
+                                match decoded {
+                                    Some(image) => {
+                                        let _ = tx.send(ThumbMsg::Ready {
+                                            generation: gen,
+                                            key,
+                                            sharp: false,
+                                            image,
+                                        });
+                                    }
+                                    None => {
+                                        let _ = tx.send(ThumbMsg::Failed {
+                                            generation: gen,
+                                            key,
+                                            corrupted_reason: None,
+                                        });
+                                    }
+                                }
+                                ctx.request_repaint();
+                            }));
                         }
                         Err((reason, corrupted)) => {
                             let _ = tx.send(ThumbMsg::Failed {
@@ -139,12 +167,15 @@ impl ThumbCache {
                                 key,
                                 corrupted_reason: corrupted.then_some(reason),
                             });
+                            ctx.request_repaint();
                         }
                     }
-                    ctx.request_repaint();
                 })
                 .await;
 
+            for h in handles {
+                let _ = h.await;
+            }
             let _ = tx.send(ThumbMsg::PassFinished { generation: gen });
             ctx.request_repaint();
 
@@ -152,24 +183,43 @@ impl ThumbCache {
                 return;
             }
 
+            let mut sharp_handles = Vec::new();
             backend
                 .stream_folder_thumbnails(&dir, ok_names, fbcore::thumbs::SHARP, |name, res| {
                     if gen_ref.load(Ordering::SeqCst) != gen {
                         return;
                     }
                     if let Ok(raw) = res {
-                        if let Some(img) = decode_color_image(&raw) {
-                            let _ = tx.send(ThumbMsg::Ready {
-                                generation: gen,
-                                key: join_rel(&dir, &name),
-                                sharp: true,
-                                image: img,
-                            });
-                            ctx.request_repaint();
-                        }
+                        let key = join_rel(&dir, &name);
+                        let slots = decode_slots.clone();
+                        let tx = tx.clone();
+                        let gen_ref = gen_ref.clone();
+                        let ctx = ctx.clone();
+                        sharp_handles.push(tokio::spawn(async move {
+                            let Ok(_permit) = slots.acquire_owned().await else {
+                                return;
+                            };
+                            if gen_ref.load(Ordering::SeqCst) != gen {
+                                return;
+                            }
+                            if let Ok(Some(image)) =
+                                tokio::task::spawn_blocking(move || decode_color_image(&raw)).await
+                            {
+                                let _ = tx.send(ThumbMsg::Ready {
+                                    generation: gen,
+                                    key,
+                                    sharp: true,
+                                    image,
+                                });
+                                ctx.request_repaint();
+                            }
+                        }));
                     }
                 })
                 .await;
+            for h in sharp_handles {
+                let _ = h.await;
+            }
         });
     }
 
@@ -191,7 +241,7 @@ impl ThumbCache {
             .filter(|i| {
                 let entry_rel = join_rel(sub_path, &i.name);
                 let key = archive_thumb_key(archive_rel, &entry_rel);
-                !matches!(self.textures.get(&key), Some((_, true)))
+                !matches!(self.textures.get(&key), Some((_, true))) && !self.failed.contains(&key)
             })
             .map(|i| i.name.clone())
             .collect();
@@ -214,7 +264,10 @@ impl ThumbCache {
         let ctx = ctx.clone();
 
         backend.rt.clone().spawn(async move {
+            let decode_slots = Arc::new(Semaphore::new(8));
             let mut ok_names: Vec<String> = Vec::new();
+            let mut handles = Vec::new();
+
             backend
                 .stream_archive_thumbnails(&archive, &sub, names, fbcore::thumbs::TINY, |name, res| {
                     if gen_ref.load(Ordering::SeqCst) != gen {
@@ -223,21 +276,41 @@ impl ThumbCache {
                     let key = archive_thumb_key(&archive, &join_rel(&sub, &name));
                     match res {
                         Ok(raw) => {
-                            if let Some(img) = decode_color_image(&raw) {
-                                ok_names.push(name);
-                                let _ = tx.send(ThumbMsg::Ready {
-                                    generation: gen,
-                                    key,
-                                    sharp: false,
-                                    image: img,
-                                });
-                            } else {
-                                let _ = tx.send(ThumbMsg::Failed {
-                                    generation: gen,
-                                    key,
-                                    corrupted_reason: None,
-                                });
-                            }
+                            ok_names.push(name);
+                            let slots = decode_slots.clone();
+                            let tx = tx.clone();
+                            let gen_ref = gen_ref.clone();
+                            let ctx = ctx.clone();
+                            handles.push(tokio::spawn(async move {
+                                let Ok(_permit) = slots.acquire_owned().await else {
+                                    return;
+                                };
+                                if gen_ref.load(Ordering::SeqCst) != gen {
+                                    return;
+                                }
+                                let decoded = tokio::task::spawn_blocking(move || decode_color_image(&raw))
+                                    .await
+                                    .ok()
+                                    .flatten();
+                                match decoded {
+                                    Some(image) => {
+                                        let _ = tx.send(ThumbMsg::Ready {
+                                            generation: gen,
+                                            key,
+                                            sharp: false,
+                                            image,
+                                        });
+                                    }
+                                    None => {
+                                        let _ = tx.send(ThumbMsg::Failed {
+                                            generation: gen,
+                                            key,
+                                            corrupted_reason: None,
+                                        });
+                                    }
+                                }
+                                ctx.request_repaint();
+                            }));
                         }
                         Err((reason, corrupted)) => {
                             let _ = tx.send(ThumbMsg::Failed {
@@ -245,12 +318,15 @@ impl ThumbCache {
                                 key,
                                 corrupted_reason: corrupted.then_some(reason),
                             });
+                            ctx.request_repaint();
                         }
                     }
-                    ctx.request_repaint();
                 })
                 .await;
 
+            for h in handles {
+                let _ = h.await;
+            }
             let _ = tx.send(ThumbMsg::PassFinished { generation: gen });
             ctx.request_repaint();
 
@@ -258,33 +334,52 @@ impl ThumbCache {
                 return;
             }
 
+            let mut sharp_handles = Vec::new();
             backend
                 .stream_archive_thumbnails(&archive, &sub, ok_names, fbcore::thumbs::SHARP, |name, res| {
                     if gen_ref.load(Ordering::SeqCst) != gen {
                         return;
                     }
                     if let Ok(raw) = res {
-                        if let Some(img) = decode_color_image(&raw) {
-                            let key = archive_thumb_key(&archive, &join_rel(&sub, &name));
-                            let _ = tx.send(ThumbMsg::Ready {
-                                generation: gen,
-                                key,
-                                sharp: true,
-                                image: img,
-                            });
-                            ctx.request_repaint();
-                        }
+                        let key = archive_thumb_key(&archive, &join_rel(&sub, &name));
+                        let slots = decode_slots.clone();
+                        let tx = tx.clone();
+                        let gen_ref = gen_ref.clone();
+                        let ctx = ctx.clone();
+                        sharp_handles.push(tokio::spawn(async move {
+                            let Ok(_permit) = slots.acquire_owned().await else {
+                                return;
+                            };
+                            if gen_ref.load(Ordering::SeqCst) != gen {
+                                return;
+                            }
+                            if let Ok(Some(image)) =
+                                tokio::task::spawn_blocking(move || decode_color_image(&raw)).await
+                            {
+                                let _ = tx.send(ThumbMsg::Ready {
+                                    generation: gen,
+                                    key,
+                                    sharp: true,
+                                    image,
+                                });
+                                ctx.request_repaint();
+                            }
+                        }));
                     }
                 })
                 .await;
+            for h in sharp_handles {
+                let _ = h.await;
+            }
         });
     }
 
-    /// Drain newly decoded thumbnails into GPU textures.
+    /// Drain newly decoded thumbnails into GPU textures. Schedules another repaint if more
+    /// decoded thumbnails remain queued so large disk-cached folders never stall.
     pub fn poll(&mut self, ctx: &Context) {
         let cur_gen = self.generation.load(Ordering::SeqCst);
         let mut uploaded = 0usize;
-        while uploaded < 28 {
+        while uploaded < UPLOAD_PER_FRAME {
             let Ok(msg) = self.rx.try_recv() else {
                 break;
             };
@@ -305,6 +400,7 @@ impl ThumbCache {
                     let existed = self.textures.contains_key(&key);
                     self.textures.insert(key.clone(), (tex, sharp));
                     self.corrupted.remove(&key);
+                    self.failed.remove(&key);
                     if !existed {
                         self.order.push_back(key.clone());
                     }
@@ -324,6 +420,7 @@ impl ThumbCache {
                         continue;
                     }
                     self.pending.remove(&key);
+                    self.failed.insert(key.clone());
                     self.progress_done = (self.progress_done + 1).min(self.progress_total);
                     if let Some(reason) = corrupted_reason {
                         self.corrupted.insert(key, reason);
@@ -336,6 +433,10 @@ impl ThumbCache {
                 }
             }
         }
+        // Keep draining on the next frame if we hit the per-frame budget
+        if uploaded >= UPLOAD_PER_FRAME {
+            ctx.request_repaint();
+        }
         while self.order.len() > MAX_TEXTURES {
             if let Some(old) = self.order.pop_front() {
                 self.textures.remove(&old);
@@ -347,6 +448,7 @@ impl ThumbCache {
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.textures.clear();
         self.corrupted.clear();
+        self.failed.clear();
         self.order.clear();
         self.pending.clear();
         self.progress_total = 0;
