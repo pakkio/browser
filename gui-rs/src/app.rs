@@ -67,8 +67,9 @@ enum Msg {
     EpubCoverLoaded(String, Result<ColorImage, String>),
     TextLoaded(String, Result<String, String>),
     ArchiveLoaded(String, String, Result<Vec<ArchiveItem>, String>),
-    ArchiveEntryImage(String, String, Result<ColorImage, String>),
+    ArchiveEntryImage(String, String, String, Result<(ColorImage, Vec<u8>), String>),
     ArchiveEntryText(String, String, Result<String, String>),
+    ArchiveEntryPanels(String, String, Result<PanelDetection, String>),
     VideoInfoLoaded(String, VideoInfo),
     VideoFrameLoaded(String, Result<ColorImage, String>),
     ModelMeshLoaded(String, Result<Mesh3d, String>),
@@ -740,7 +741,11 @@ impl FileBrowserApp {
                     if let Viewer::Archive(v) = &mut self.viewer {
                         if v.path == path {
                             match res {
-                                Ok(items) => v.set_items(sub, items),
+                                Ok(items) => {
+                                    self.thumbs
+                                        .request_archive_level(&self.backend, ctx, &path, &sub, &items);
+                                    v.set_items(sub, items);
+                                }
                                 Err(e) => {
                                     v.loading = false;
                                     v.error = Some(e);
@@ -749,11 +754,11 @@ impl FileBrowserApp {
                         }
                     }
                 }
-                Msg::ArchiveEntryImage(path, name, res) => {
+                Msg::ArchiveEntryImage(path, entry_path, name, res) => {
                     if let Viewer::Archive(v) = &mut self.viewer {
                         if v.path == path {
                             match res {
-                                Ok(img) => v.set_preview_image(ctx, name, img),
+                                Ok((img, raw)) => v.set_preview_image(ctx, entry_path, name, img, raw),
                                 Err(e) => v.preview = ArchivePreview::Error { name, message: e },
                             }
                         }
@@ -765,6 +770,16 @@ impl FileBrowserApp {
                             match res {
                                 Ok(content) => v.preview = ArchivePreview::Text { name, content },
                                 Err(e) => v.preview = ArchivePreview::Error { name, message: e },
+                            }
+                        }
+                    }
+                }
+                Msg::ArchiveEntryPanels(path, entry_path, res) => {
+                    if let Viewer::Archive(v) = &mut self.viewer {
+                        if v.path == path {
+                            match res {
+                                Ok(det) => v.set_preview_panels(&entry_path, det),
+                                Err(e) => self.log("WARN", format!("Archive panel detection failed: {}", e)),
                             }
                         }
                     }
@@ -902,6 +917,7 @@ impl FileBrowserApp {
         let mut page_next = false;
         let mut page_prev = false;
 
+        let mut archive_pending: Option<(String, ArchiveAction)> = None;
         ctx.input(|i| {
             if i.modifiers.ctrl && i.key_pressed(Key::O) {
                 open_folder = true;
@@ -945,6 +961,16 @@ impl FileBrowserApp {
                     } else {
                         self.viewer = Viewer::Library;
                     }
+                } else if let Viewer::Archive(v) = &mut self.viewer {
+                    if v.in_panel_mode() {
+                        v.exit_panel_mode();
+                    } else if self.zen_zoom {
+                        exit_zen = true;
+                    } else if v.full_preview {
+                        v.full_preview = false;
+                    } else {
+                        self.viewer = Viewer::Library;
+                    }
                 } else if self.zen_zoom {
                     exit_zen = true;
                 } else if !matches!(self.viewer, Viewer::Library) {
@@ -967,6 +993,11 @@ impl FileBrowserApp {
                 match &mut self.viewer {
                     Viewer::Comic(v) => v.next_panel(),
                     Viewer::Pdf(v) => v.next_panel(),
+                    Viewer::Archive(v) => {
+                        if let Some(a) = v.next_panel() {
+                            archive_pending = Some((v.path.clone(), a));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -974,6 +1005,11 @@ impl FileBrowserApp {
                 match &mut self.viewer {
                     Viewer::Comic(v) => v.prev_panel(),
                     Viewer::Pdf(v) => v.prev_panel(),
+                    Viewer::Archive(v) => {
+                        if let Some(a) = v.prev_panel() {
+                            archive_pending = Some((v.path.clone(), a));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1040,6 +1076,7 @@ impl FileBrowserApp {
                 match &mut self.viewer {
                     Viewer::Comic(v) => v.toggle_zoom(),
                     Viewer::Pdf(v) => v.toggle_zoom(),
+                    Viewer::Archive(v) => v.toggle_panel_mode(),
                     _ => {}
                 }
             }
@@ -1064,6 +1101,7 @@ impl FileBrowserApp {
                     Viewer::Image(v) => v.reset_view(),
                     Viewer::Comic(v) => v.first_panel(),
                     Viewer::Pdf(v) => v.first_panel(),
+                    Viewer::Archive(v) => v.first_panel(),
                     _ => {}
                 }
             }
@@ -1096,6 +1134,11 @@ impl FileBrowserApp {
                 Viewer::Pdf(v) => v.next_whole_page(),
                 Viewer::Epub(v) => v.next_chapter(),
                 Viewer::Image(_) => self.step_sibling_image(1, ctx),
+                Viewer::Archive(v) => {
+                    if let Some(a) = v.step_sibling(1) {
+                        archive_pending = Some((v.path.clone(), a));
+                    }
+                }
                 _ => {}
             }
         }
@@ -1105,6 +1148,11 @@ impl FileBrowserApp {
                 Viewer::Pdf(v) => v.prev_whole_page(),
                 Viewer::Epub(v) => v.prev_chapter(),
                 Viewer::Image(_) => self.step_sibling_image(-1, ctx),
+                Viewer::Archive(v) => {
+                    if let Some(a) = v.step_sibling(-1) {
+                        archive_pending = Some((v.path.clone(), a));
+                    }
+                }
                 _ => {}
             }
         }
@@ -1114,6 +1162,12 @@ impl FileBrowserApp {
                 Viewer::Pdf(v) => v.next_page(),
                 Viewer::Epub(v) => v.next_chapter(),
                 Viewer::Image(_) => self.step_sibling_image(1, ctx),
+                Viewer::Archive(v) => {
+                    let act = if v.in_panel_mode() { v.next_panel() } else { v.step_sibling(1) };
+                    if let Some(a) = act {
+                        archive_pending = Some((v.path.clone(), a));
+                    }
+                }
                 _ => {}
             }
         }
@@ -1123,7 +1177,92 @@ impl FileBrowserApp {
                 Viewer::Pdf(v) => v.prev_page(),
                 Viewer::Epub(v) => v.prev_chapter(),
                 Viewer::Image(_) => self.step_sibling_image(-1, ctx),
+                Viewer::Archive(v) => {
+                    let act = if v.in_panel_mode() { v.prev_panel() } else { v.step_sibling(-1) };
+                    if let Some(a) = act {
+                        archive_pending = Some((v.path.clone(), a));
+                    }
+                }
                 _ => {}
+            }
+        }
+        if let Some((path, act)) = archive_pending {
+            self.dispatch_archive_action(path, act, ctx);
+        }
+    }
+
+    fn dispatch_archive_action(&mut self, path: String, act: ArchiveAction, ctx: &Context) {
+        match act {
+            ArchiveAction::None => {}
+            ArchiveAction::LoadSubPath(sub) => {
+                let b = self.backend.clone();
+                let tx = self.tx.clone();
+                self.spawn(Some(ctx), async move {
+                    let res = b.archive_contents(&path, &sub).await;
+                    let _ = tx.send(Msg::ArchiveLoaded(path, sub, res));
+                });
+            }
+            ArchiveAction::PreviewEntry { entry_path, kind } => {
+                let b = self.backend.clone();
+                let tx = self.tx.clone();
+                let name = entry_path.rsplit('/').next().unwrap_or(&entry_path).to_string();
+                self.spawn(Some(ctx), async move {
+                    match b.archive_file(&path, &entry_path).await {
+                        Ok(raw) => {
+                            if kind == FileKind::Image {
+                                let img = decode_color_image(&raw)
+                                    .ok_or_else(|| "Unable to decode image".to_string())
+                                    .map(|i| (i, raw));
+                                let _ = tx.send(Msg::ArchiveEntryImage(path, entry_path, name, img));
+                            } else if kind == FileKind::Pdf {
+                                // Render page 1 of the extracted PDF inside the archive
+                                let tmp = fbcore::util::temp_dir("filebrowser-arc-pdf")
+                                    .join(fbcore::util::unique_name(&name));
+                                let rendered = match std::fs::write(&tmp, &raw) {
+                                    Ok(()) => {
+                                        let p = fbcore::media::pdf::render_page(
+                                            &tmp.to_string_lossy(),
+                                            1,
+                                            150,
+                                            -1,
+                                            -1,
+                                        )
+                                        .await;
+                                        let _ = std::fs::remove_file(&tmp);
+                                        p
+                                    }
+                                    Err(e) => Err(e.to_string()),
+                                };
+                                let res = rendered.and_then(|png| {
+                                    let img = decode_color_image(&png)
+                                        .ok_or_else(|| "Unable to decode PDF page".to_string())?;
+                                    Ok((img, png))
+                                });
+                                let _ = tx.send(Msg::ArchiveEntryImage(path, entry_path, name, res));
+                            } else {
+                                let txt = String::from_utf8_lossy(&raw).into_owned();
+                                let _ = tx.send(Msg::ArchiveEntryText(path, name, Ok(txt)));
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Msg::ArchiveEntryText(path, name, Err(e)));
+                        }
+                    }
+                });
+            }
+            ArchiveAction::DetectPanels { entry_path, raw } => {
+                let b = self.backend.clone();
+                let tx = self.tx.clone();
+                self.spawn(Some(ctx), async move {
+                    let res = b.detect_comic_panels(raw).await;
+                    let _ = tx.send(Msg::ArchiveEntryPanels(path, entry_path, res));
+                });
+            }
+            ArchiveAction::OpenExternal => {
+                let b = self.backend.clone();
+                self.spawn(Some(ctx), async move {
+                    let _ = b.open_external(&path).await;
+                });
             }
         }
     }
@@ -1555,12 +1694,18 @@ impl eframe::App for FileBrowserApp {
                     self.selected_file.as_ref().map(|f| f.rel_path.as_str()),
                     &self.annotations,
                     &self.thumbs,
-                    self.settings.card_size,
+                    &mut self.settings.card_size,
                 );
                 match act {
                     LibraryAction::None => {}
                     LibraryAction::OpenDir(dir) => self.navigate_dir(dir, Some(ctx)),
                     LibraryAction::OpenFile(entry) => self.open_file(entry, ctx),
+                    LibraryAction::OpenExternal(path) => {
+                        let b = self.backend.clone();
+                        self.spawn(Some(ctx), async move {
+                            let _ = b.open_external(&path).await;
+                        });
+                    }
                     LibraryAction::SelectFile(entry) => {
                         let ann = self.annotations.get(&entry.rel_path).cloned();
                         self.inspector.sync_for_file(&entry.rel_path, ann.as_ref());
@@ -1680,45 +1825,8 @@ impl eframe::App for FileBrowserApp {
             }
             Viewer::Archive(v) => {
                 let path = v.path.clone();
-                match v.show(ui, &palette) {
-                    ArchiveAction::None => {}
-                    ArchiveAction::LoadSubPath(sub) => {
-                        let b = self.backend.clone();
-                        let tx = self.tx.clone();
-                        self.spawn(Some(ctx), async move {
-                            let res = b.archive_contents(&path, &sub).await;
-                            let _ = tx.send(Msg::ArchiveLoaded(path, sub, res));
-                        });
-                    }
-                    ArchiveAction::PreviewEntry { entry_path, kind } => {
-                        let b = self.backend.clone();
-                        let tx = self.tx.clone();
-                        let name = entry_path.rsplit('/').next().unwrap_or(&entry_path).to_string();
-                        self.spawn(Some(ctx), async move {
-                            match b.archive_file(&path, &entry_path).await {
-                                Ok(raw) => {
-                                    if kind == FileKind::Image {
-                                        let img = decode_color_image(&raw)
-                                            .ok_or_else(|| "Unable to decode image".to_string());
-                                        let _ = tx.send(Msg::ArchiveEntryImage(path, name, img));
-                                    } else {
-                                        let txt = String::from_utf8_lossy(&raw).into_owned();
-                                        let _ = tx.send(Msg::ArchiveEntryText(path, name, Ok(txt)));
-                                    }
-                                }
-                                Err(e) => {
-                                    let _ = tx.send(Msg::ArchiveEntryText(path, name, Err(e)));
-                                }
-                            }
-                        });
-                    }
-                    ArchiveAction::OpenExternal => {
-                        let b = self.backend.clone();
-                        self.spawn(Some(ctx), async move {
-                            let _ = b.open_external(&path).await;
-                        });
-                    }
-                }
+                let act = v.show(ui, &palette, &self.thumbs, &mut self.settings.card_size, zen_zoom);
+                self.dispatch_archive_action(path, act, ctx);
             }
             Viewer::Media(v) => {
                 let path = v.path.clone();

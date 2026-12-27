@@ -39,7 +39,8 @@ impl FileKind {
             "jpg" | "jpeg" | "jfif" | "pjpeg" | "pjp" | "png" | "gif" | "webp" | "bmp" | "ico" | "tiff" | "tif" => {
                 Self::Image
             }
-            "mp4" | "avi" | "mov" | "mkv" | "webm" | "mpg" | "mpeg" | "wmv" | "m4v" | "flv" => Self::Video,
+            "mp4" | "avi" | "mov" | "mkv" | "webm" | "mpg" | "mpeg" | "wmv" | "m4v" | "flv" | "mts" | "m2ts"
+            | "ogv" | "3gp" => Self::Video,
             "mp3" | "wav" | "flac" | "ogg" | "aac" | "m4a" | "opus" => Self::Audio,
             "pdf" => Self::Pdf,
             "cbz" | "cbr" => Self::Comic,

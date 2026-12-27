@@ -79,6 +79,7 @@ fn build_local_router(state: AppRef) -> Router {
         .route("/api/analyze-files", post(ai::analyze_files))
         .route("/api/thumbnail", get(thumbs::one))
         .route("/api/thumbnails", post(thumbs::batch))
+        .route("/api/archive-thumbnails", post(thumbs::archive_batch))
         .route("/api/cache/stats", get(cache::routes::stats))
         .route("/api/cache/clear", post(cache::routes::clear))
         .with_state(state)
@@ -659,22 +660,54 @@ impl Backend {
     }
 
     /// Stream folder thumbnails using `POST /api/thumbnails` (NDJSON).
+    /// Callback receives `(name, Ok(image_bytes) | Err((error_msg, is_corrupted)))`.
     pub async fn stream_folder_thumbnails<F>(
         &self,
         dir_path: &str,
         names: Vec<String>,
         size: u32,
-        mut on_thumb: F,
+        on_thumb: F,
     ) where
-        F: FnMut(String, Vec<u8>),
+        F: FnMut(String, Result<Vec<u8>, (String, bool)>),
     {
         if names.is_empty() {
             return;
         }
         let body = json!({ "dir": dir_path, "files": names, "size": size });
+        self.stream_ndjson_thumbnails("/api/thumbnails", body, on_thumb).await;
+    }
+
+    /// Stream archive entry thumbnails (images & PDFs inside ZIP/RAR/CBZ/CBR) using
+    /// `POST /api/archive-thumbnails` (NDJSON).
+    pub async fn stream_archive_thumbnails<F>(
+        &self,
+        archive_path: &str,
+        sub_path: &str,
+        names: Vec<String>,
+        size: u32,
+        on_thumb: F,
+    ) where
+        F: FnMut(String, Result<Vec<u8>, (String, bool)>),
+    {
+        if names.is_empty() {
+            return;
+        }
+        let body = json!({
+            "archive": archive_path,
+            "subPath": sub_path,
+            "files": names,
+            "size": size,
+        });
+        self.stream_ndjson_thumbnails("/api/archive-thumbnails", body, on_thumb).await;
+    }
+
+    async fn stream_ndjson_thumbnails<F>(&self, uri: &str, body: Value, mut on_thumb: F)
+    where
+        F: FnMut(String, Result<Vec<u8>, (String, bool)>),
+    {
         let Ok(mut req) = Request::builder()
             .method(Method::POST)
-            .uri("/api/thumbnails")
+            .uri(uri)
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(serde_json::to_vec(&body).unwrap_or_default()))
         else {
@@ -698,11 +731,18 @@ impl Backend {
                         continue;
                     }
                     if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                        if let (Some(name), Some(data_b64)) = (v["name"].as_str(), v["data"].as_str()) {
+                        let Some(name) = v["name"].as_str() else {
+                            continue;
+                        };
+                        if let Some(data_b64) = v["data"].as_str() {
                             use base64::Engine;
                             if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(data_b64) {
-                                on_thumb(name.to_string(), raw);
+                                on_thumb(name.to_string(), Ok(raw));
                             }
+                        } else {
+                            let err = v["error"].as_str().unwrap_or("No thumbnail").to_string();
+                            let corrupted = v["corrupted"].as_bool().unwrap_or(false);
+                            on_thumb(name.to_string(), Err((err, corrupted)));
                         }
                     }
                 }
@@ -810,7 +850,8 @@ mod tests {
                     "",
                     vec!["cover.png".into(), "issue1.cbz".into()],
                     fbcore::thumbs::TINY,
-                    |name, raw| {
+                    |name, res| {
+                        let raw = res.expect("thumb ok");
                         assert!(crate::thumbs::decode_color_image(&raw).is_some(), "thumb {} decodes", name);
                         got.push(name);
                     },
@@ -818,6 +859,24 @@ mod tests {
                 .await;
             got.sort();
             assert_eq!(got, vec!["cover.png", "issue1.cbz"]);
+
+            // 1b. Streaming archive entry thumbnails from CBZ/ZIP
+            let mut arc_got = Vec::new();
+            backend
+                .stream_archive_thumbnails(
+                    "issue1.cbz",
+                    "",
+                    vec!["001.png".into(), "002.png".into()],
+                    fbcore::thumbs::TINY,
+                    |name, res| {
+                        let raw = res.expect("archive thumb ok");
+                        assert!(crate::thumbs::decode_color_image(&raw).is_some());
+                        arc_got.push(name);
+                    },
+                )
+                .await;
+            arc_got.sort();
+            assert_eq!(arc_got, vec!["001.png", "002.png"]);
 
             // 2. Comic info & page image extraction
             let info = backend.comic_info("issue1.cbz").await.expect("comic info");
