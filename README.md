@@ -54,11 +54,24 @@ For Windows 10/11, 64-bit.
 
 ### Install
 
-1. **Install the required software.** Open PowerShell and run:
+1. **Install the prerequisites first.** `fb.exe` is a single file and does **not** include or download any of them. Open PowerShell and run:
    ```powershell
-   winget install Microsoft.VCRedist.2015+.x64          # required: fb.exe does not start without it
-   winget install Gyan.FFmpeg                           # video and audio
-   winget install oschwartz10612.Poppler                # PDF
+   # REQUIRED - fb.exe does not start without it
+   winget install Microsoft.VCRedist.2015+.x64
+   # FFmpeg (ffmpeg, ffprobe) - needed to play video and audio
+   winget install Gyan.FFmpeg
+   # Poppler (pdftoppm, pdfinfo, pdftotext) - needed to read PDF
+   winget install oschwartz10612.Poppler
+   ```
+   **Ghostscript** (optional, for PDFs Poppler cannot render) is not on winget: download `gs*w64.exe` from [ghostpdl-downloads](https://github.com/ArtifexSoftware/ghostpdl-downloads/releases), install it, and add its `bin` folder (for example `C:\Program Files\gs\gs10.08.0\bin`) to `PATH`.
+
+   **Check** in a *new* terminal. Each command must print a version; "not recognized" means that program is missing or not on `PATH`:
+   ```powershell
+   ffmpeg -version
+   ffprobe -version
+   pdftoppm -v
+   pdfinfo -v
+   gswin64c -version    # only if you installed Ghostscript
    ```
 2. **Download `fb.exe`** from the [latest release](https://github.com/pakkio/browser/releases/latest).
 3. **Put it in a folder you can write to**, for example `D:\Tools\FileBrowser` (not `C:\Program Files`), so it can update itself.
@@ -70,7 +83,7 @@ For Windows 10/11, 64-bit.
 
 Windows may warn that the program is from an unknown publisher (it is not code-signed): choose **More info → Run anyway**.
 
-### Required software
+### Prerequisites at a glance
 
 | Software | Required? | Needed for | Without it |
 |---|---|---|---|
@@ -79,7 +92,7 @@ Windows may warn that the program is from an unknown publisher (it is not code-s
 | Poppler (`pdftoppm`, `pdfinfo`, `pdftotext` on `PATH`) | for PDF | PDF pages, text for AI summaries | PDF pages only if Ghostscript is installed |
 | Ghostscript (`gs` or `gswin64c` on `PATH`) | optional | fallback when Poppler cannot render a PDF | those PDFs do not render |
 
-Comics, ZIP and RAR archives, EPUB, Office files, images and 3D models need nothing extra. `fb.exe` does not download any of this software itself. Ghostscript is not on winget: see [Quick install](#quick-install-powershell).
+Comics, ZIP and RAR archives, EPUB, Office files, images and 3D models need nothing extra. Node.js, a web browser, WebView2, Blender and `unrar` are **not** needed by `fb.exe`.
 
 ### Updates
 
