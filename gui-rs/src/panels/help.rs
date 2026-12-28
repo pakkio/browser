@@ -73,7 +73,7 @@ pub const OTHER: Rows = &[];
 
 const EVERYWHERE: Rows = &[
     ("F", "Full screen"),
-    ("Z", "Zen mode: full screen without side panels"),
+    ("Z", "Full screen; with two monitors the file moves to the second one"),
     ("T", "Table of contents"),
     ("L / R", "Explorer / inspector panel"),
     ("Ctrl+O", "Open folder"),

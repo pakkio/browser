@@ -1,6 +1,6 @@
 [package]
 name = "filebrowser-gui"
-version = "3.3.0"
+version = "3.4.0"
 edition = "2021"
 description = "Native Rust desktop GUI for File Browser (egui + fbcore)"
 license = "ISC"
@@ -30,6 +30,8 @@ rfd = "0.18"
 chrono = "0.4"
 rodio = { version = "0.20", default-features = false }
 calamine = "0.32"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+sha2 = "0.10"
 
 [dev-dependencies]
 zip = { version = "2", default-features = false, features = ["deflate"] }

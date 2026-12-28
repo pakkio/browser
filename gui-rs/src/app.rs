@@ -21,6 +21,7 @@ use crate::viewers::archive::{ArchiveAction, ArchivePreview, ArchiveViewer};
 use crate::viewers::comic::{ComicAction, ComicViewer};
 use crate::viewers::epub::{EpubAction, EpubViewer};
 use crate::viewers::image::{ImageAction, ImageViewer};
+use crate::theme::Palette;
 use crate::viewers::library::{show_library_grid, LibraryAction};
 use crate::viewers::media::{MediaAction, MediaViewer};
 use crate::viewers::model3d::{parse_obj, parse_stl, Mesh3d, Model3dViewer, ModelAction};
@@ -102,6 +103,7 @@ enum Msg {
     CacheStatsLoaded(Result<CacheStats, String>),
     CacheCleared(Result<(), String>),
     ReadmeLoaded(String),
+    UpdateChecked(Result<Option<String>, String>),
 }
 
 pub struct FileBrowserApp {
@@ -114,6 +116,8 @@ pub struct FileBrowserApp {
     is_fullscreen: bool,
     /// `Z` full-page zen fullscreen mode (remembers panel state before hiding chrome)
     zen_zoom: bool,
+    /// Set while the file is shown full screen on a second monitor: where that window opens
+    second_screen: Option<egui::Pos2>,
     show_help: bool,
     saved_panels: (bool, bool, bool),
 
@@ -132,6 +136,11 @@ pub struct FileBrowserApp {
     dialog: Option<FileDialogOp>,
 
     status_msg: String,
+    /// Where this program is, read before an update renames it
+    exe: Option<std::path::PathBuf>,
+    /// Release installed by the updater, running from the next start
+    updated_to: Option<String>,
+    update_started: bool,
     loading_dir: bool,
     logs: Vec<LogEntry>,
 
@@ -158,6 +167,7 @@ impl FileBrowserApp {
             show_toc: false,
             is_fullscreen: false,
             zen_zoom: false,
+            second_screen: None,
             show_help: false,
             saved_panels: (true, true, false),
             current_dir: String::new(),
@@ -173,6 +183,9 @@ impl FileBrowserApp {
             viewer: Viewer::Library,
             dialog: None,
             status_msg: format!("Serving {}", root),
+            exe: std::env::current_exe().ok(),
+            updated_to: None,
+            update_started: false,
             loading_dir: false,
             logs: Vec::new(),
             tx,
@@ -777,9 +790,40 @@ impl FileBrowserApp {
         }
     }
 
+    fn check_for_update(&mut self, ctx: &Context) {
+        self.update_started = true;
+        let Some(exe) = self.exe.clone().filter(|_| crate::update::enabled()) else {
+            return;
+        };
+        let tx = self.tx.clone();
+        self.spawn(Some(ctx), async move {
+            let _ = tx.send(Msg::UpdateChecked(crate::update::update(exe).await));
+        });
+    }
+
+    /// Starts the updated program on the same folder and closes this one.
+    fn restart(&mut self, ctx: &Context) {
+        let Some(exe) = &self.exe else { return };
+        match std::process::Command::new(exe).arg(self.backend.base_dir()).spawn() {
+            Ok(_) => ctx.send_viewport_cmd(ViewportCommand::Close),
+            Err(e) => {
+                self.status_msg = format!("Restart failed: {}", e);
+                self.log("ERROR", e.to_string());
+            }
+        }
+    }
+
     fn drain_messages(&mut self, ctx: &Context) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
+                Msg::UpdateChecked(Ok(Some(tag))) => {
+                    self.log("INFO", format!("Updated to {}; restart to use it", tag));
+                    self.updated_to = Some(tag);
+                }
+                Msg::UpdateChecked(Ok(None)) => {}
+                Msg::UpdateChecked(Err(e)) => {
+                    self.log("WARN", format!("Update check failed: {}", e));
+                }
                 Msg::BrowseDone(Ok((dir, entries))) => {
                     self.loading_dir = false;
                     self.dir_cache.insert(dir.clone(), entries.clone());
@@ -1148,9 +1192,22 @@ impl FileBrowserApp {
     }
 
     fn toggle_zen_zoom(&mut self, ctx: &Context) {
+        if self.second_screen.take().is_some() {
+            return;
+        }
         if self.zen_zoom {
             self.exit_zen_zoom(ctx);
         } else {
+            let shows_well = matches!(
+                self.viewer,
+                Viewer::Image(_) | Viewer::Comic(_) | Viewer::Pdf(_) | Viewer::Media(_)
+            );
+            if shows_well {
+                self.second_screen = second_screen_position(ctx);
+                if self.second_screen.is_some() {
+                    return;
+                }
+            }
             self.saved_panels = (self.show_left, self.show_right, self.show_toc);
             self.show_left = false;
             self.show_right = false;
@@ -1186,6 +1243,15 @@ impl FileBrowserApp {
         self.show_toc = self.saved_panels.2;
         self.is_fullscreen = false;
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+    }
+
+    fn in_panel_mode(&self) -> bool {
+        match &self.viewer {
+            Viewer::Comic(v) => v.panel_mode,
+            Viewer::Pdf(v) => v.panel_mode,
+            Viewer::Archive(v) => v.in_panel_mode(),
+            _ => false,
+        }
     }
 
     fn handle_shortcuts(&mut self, ctx: &Context) {
@@ -1265,6 +1331,8 @@ impl FileBrowserApp {
                     self.settings.open = false;
                 } else if self.dialog.is_some() {
                     self.dialog = None;
+                } else if self.second_screen.is_some() && !self.in_panel_mode() {
+                    self.second_screen = None;
                 } else if let Viewer::Comic(v) = &mut self.viewer {
                     if v.panel_mode {
                         v.exit_panel_mode();
@@ -1637,6 +1705,249 @@ impl FileBrowserApp {
         }
     }
 
+    fn show_library(&mut self, ui: &mut egui::Ui, ctx: &Context, palette: &Palette, visible_entries: &[FileEntry]) {
+                let act = show_library_grid(
+                    ui,
+                    palette,
+                    &self.current_dir,
+                    visible_entries,
+                    self.selected_file.as_ref().map(|f| f.rel_path.as_str()),
+                    &self.annotations,
+                    &self.thumbs,
+                    &mut self.settings.card_size,
+                );
+                match act {
+                    LibraryAction::None => {}
+                    LibraryAction::OpenDir(dir) => self.navigate_dir(dir, Some(ctx)),
+                    LibraryAction::OpenFile(entry) => self.open_file(entry, ctx),
+                    LibraryAction::OpenExternal(path) => {
+                        let b = self.backend.clone();
+                        self.spawn(Some(ctx), async move {
+                            let _ = b.open_external(&path).await;
+                        });
+                    }
+                    LibraryAction::SelectFile(entry) => {
+                        let ann = self.annotations.get(&entry.rel_path).cloned();
+                        self.inspector.sync_for_file(&entry.rel_path, ann.as_ref());
+                        self.selected_file = Some(entry);
+                    }
+                }
+    }
+
+    fn show_viewer(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &Context,
+        palette: &Palette,
+        zen_zoom: bool,
+        visible_entries: &[FileEntry],
+    ) {
+        match &mut self.viewer {
+            Viewer::Library => self.show_library(ui, ctx, palette, visible_entries),
+            Viewer::Image(v) => {
+                let path = v.path.clone();
+                match v.show(ui, palette, zen_zoom) {
+                    ImageAction::None => {}
+                    ImageAction::PrevImage => self.step_sibling_image(-1, ctx),
+                    ImageAction::NextImage => self.step_sibling_image(1, ctx),
+                    ImageAction::ToggleDouble(on) => {
+                        if on {
+                            self.load_next_pair_image(ctx);
+                        }
+                    }
+                    ImageAction::OpenExternal => {
+                        let b = self.backend.clone();
+                        self.spawn(Some(ctx), async move {
+                            let _ = b.open_external(&path).await;
+                        });
+                    }
+                }
+            }
+            Viewer::Comic(v) => {
+                let path = v.path.clone();
+                match v.show(ui, palette, zen_zoom) {
+                    ComicAction::None => {}
+                    ComicAction::RequestPage(page) => {
+                        let b = self.backend.clone();
+                        let tx = self.tx.clone();
+                        self.spawn(Some(ctx), async move {
+                            let res = b.comic_page(&path, page).await.and_then(|raw| {
+                                let img = decode_color_image(&raw).ok_or_else(|| "Unable to decode page".to_string())?;
+                                Ok((img, raw))
+                            });
+                            let _ = tx.send(Msg::ComicPageLoaded(path, page, res));
+                        });
+                    }
+                    ComicAction::DetectPanels { page, raw } => {
+                        let b = self.backend.clone();
+                        let tx = self.tx.clone();
+                        self.spawn(Some(ctx), async move {
+                            let res = b.detect_comic_panels(raw).await;
+                            let _ = tx.send(Msg::ComicPanelsLoaded(path, page, res));
+                        });
+                    }
+                    ComicAction::ToggleToc => self.show_toc = !self.show_toc,
+                    ComicAction::OpenExternal => {
+                        let b = self.backend.clone();
+                        self.spawn(Some(ctx), async move {
+                            let _ = b.open_external(&path).await;
+                        });
+                    }
+                }
+            }
+            Viewer::Pdf(v) => {
+                let path = v.path.clone();
+                match v.show(ui, palette, zen_zoom) {
+                    PdfAction::None => {}
+                    PdfAction::RequestPage { page, dpi } => {
+                        let b = self.backend.clone();
+                        let tx = self.tx.clone();
+                        self.spawn(Some(ctx), async move {
+                            let res = b.pdf_page(&path, page, dpi).await.and_then(|raw| {
+                                let img = decode_color_image(&raw)
+                                    .ok_or_else(|| "Unable to decode PDF page".to_string())?;
+                                Ok((img, raw))
+                            });
+                            let _ = tx.send(Msg::PdfPageLoaded(path, page, res));
+                        });
+                    }
+                    PdfAction::DetectPanels { page, raw } => {
+                        let b = self.backend.clone();
+                        let tx = self.tx.clone();
+                        self.spawn(Some(ctx), async move {
+                            let res = b.detect_comic_panels(raw).await;
+                            let _ = tx.send(Msg::PdfPanelsLoaded(path, page, res));
+                        });
+                    }
+                    PdfAction::ToggleToc => self.show_toc = !self.show_toc,
+                    PdfAction::BackToArchive => {
+                        self.back_to_archive();
+                    }
+                    PdfAction::Sibling(delta) => self.step_sibling_pdf(delta, ctx),
+                    PdfAction::OpenExternal => {
+                        // For a PDF inside an archive, open the archive rather than the temp copy
+                        let path = v.origin.as_ref().map(|o| o.viewer.path.clone()).unwrap_or(path);
+                        let b = self.backend.clone();
+                        self.spawn(Some(ctx), async move {
+                            let _ = b.open_external(&path).await;
+                        });
+                    }
+                }
+            }
+            Viewer::Epub(v) => {
+                let path = v.path.clone();
+                match v.show(ui, palette) {
+                    EpubAction::None => {}
+                    EpubAction::ToggleToc => self.show_toc = !self.show_toc,
+                    EpubAction::OpenExternal => {
+                        let b = self.backend.clone();
+                        self.spawn(Some(ctx), async move {
+                            let _ = b.open_external(&path).await;
+                        });
+                    }
+                }
+            }
+            Viewer::Text(v) => {
+                let path = v.path.clone();
+                match v.show(ui, palette) {
+                    TextAction::None => {}
+                    TextAction::ToggleToc => self.show_toc = !self.show_toc,
+                    TextAction::OpenExternal => {
+                        let b = self.backend.clone();
+                        self.spawn(Some(ctx), async move {
+                            let _ = b.open_external(&path).await;
+                        });
+                    }
+                }
+            }
+            Viewer::Archive(v) => {
+                let path = v.path.clone();
+                let act = v.show(ui, palette, &self.thumbs, &mut self.settings.card_size, zen_zoom);
+                self.dispatch_archive_action(path, act, ctx);
+            }
+            Viewer::Media(v) => {
+                let path = v.path.clone();
+                match v.show(ui, palette, zen_zoom) {
+                    MediaAction::None => {}
+                    MediaAction::ToggleToc => self.show_toc = !self.show_toc,
+                    MediaAction::OpenExternal => {
+                        let b = self.backend.clone();
+                        self.spawn(Some(ctx), async move {
+                            let _ = b.open_external(&path).await;
+                        });
+                    }
+                }
+            }
+            Viewer::Model3d(v) => {
+                let path = v.path.clone();
+                match v.show(ui, palette) {
+                    ModelAction::None => {}
+                    ModelAction::OpenExternal => {
+                        let b = self.backend.clone();
+                        self.spawn(Some(ctx), async move {
+                            let _ = b.open_external(&path).await;
+                        });
+                    }
+                }
+            }
+            Viewer::Unsupported(entry) => {
+                let path = entry.rel_path.clone();
+                let name = entry.name.clone();
+                let kind_label = entry.kind.label();
+                let mut open_ext = false;
+                ui.centered_and_justified(|ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.heading(&name);
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(format!("No built-in preview for {} files.", kind_label))
+                                .color(palette.text_muted),
+                        );
+                        ui.add_space(10.0);
+                        if ui.button("Open with Default Application").clicked() {
+                            open_ext = true;
+                        }
+                    });
+                });
+                if open_ext {
+                    let b = self.backend.clone();
+                    self.spawn(Some(ctx), async move {
+                        let _ = b.open_external(&path).await;
+                    });
+                }
+            }
+        }
+    }
+
+    /// The file alone, full screen on the other monitor. Keys work in either window.
+    fn show_second_screen(&mut self, ctx: &Context, position: egui::Pos2, palette: &Palette, visible_entries: &[FileEntry]) {
+        if matches!(self.viewer, Viewer::Library) {
+            self.second_screen = None;
+            return;
+        }
+        let builder = egui::ViewportBuilder::default()
+            .with_title("File Browser - full screen")
+            .with_position(position)
+            .with_inner_size([800.0, 600.0]);
+        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("second_screen"), builder, |ctx, _class| {
+            // Go full screen only once the window exists on the right monitor
+            let opened = egui::Id::new("second_screen_opened");
+            let pass = ctx.cumulative_pass_nr();
+            let last: Option<u64> = ctx.data(|d| d.get_temp(opened));
+            if last.is_none_or(|last| pass > last + 2) {
+                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
+            }
+            ctx.data_mut(|d| d.insert_temp(opened, pass));
+            self.handle_shortcuts(ctx);
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(egui::Color32::BLACK))
+                .show(ctx, |ui| self.show_viewer(ui, ctx, palette, true, visible_entries));
+            if ctx.input(|i| i.viewport().close_requested()) {
+                self.second_screen = None;
+            }
+        });
+    }
+
     fn show_file_op_dialog(&mut self, ctx: &Context) {
         let Some(mut op) = self.dialog.take() else {
             return;
@@ -1754,6 +2065,9 @@ impl eframe::App for FileBrowserApp {
             self.theme_applied = true;
         }
 
+        if !self.update_started {
+            self.check_for_update(ctx);
+        }
         self.drain_messages(ctx);
         self.thumbs.poll(ctx);
         self.handle_shortcuts(ctx);
@@ -1834,6 +2148,11 @@ impl eframe::App for FileBrowserApp {
                                 .small()
                                 .color(palette.text_muted),
                         );
+                        if let Some(tag) = self.updated_to.clone() {
+                            if ui.button(format!("Restart to use {}", tag)).clicked() {
+                                self.restart(ctx);
+                            }
+                        }
                     });
                 });
             });
@@ -2042,208 +2361,17 @@ impl eframe::App for FileBrowserApp {
             egui::Frame::central_panel(&ctx.style())
         };
         let zen_zoom = self.zen_zoom;
-        egui::CentralPanel::default().frame(central_frame).show(ctx, |ui| match &mut self.viewer {
-            Viewer::Library => {
-                let act = show_library_grid(
-                    ui,
-                    &palette,
-                    &self.current_dir,
-                    &visible_entries,
-                    self.selected_file.as_ref().map(|f| f.rel_path.as_str()),
-                    &self.annotations,
-                    &self.thumbs,
-                    &mut self.settings.card_size,
-                );
-                match act {
-                    LibraryAction::None => {}
-                    LibraryAction::OpenDir(dir) => self.navigate_dir(dir, Some(ctx)),
-                    LibraryAction::OpenFile(entry) => self.open_file(entry, ctx),
-                    LibraryAction::OpenExternal(path) => {
-                        let b = self.backend.clone();
-                        self.spawn(Some(ctx), async move {
-                            let _ = b.open_external(&path).await;
-                        });
-                    }
-                    LibraryAction::SelectFile(entry) => {
-                        let ann = self.annotations.get(&entry.rel_path).cloned();
-                        self.inspector.sync_for_file(&entry.rel_path, ann.as_ref());
-                        self.selected_file = Some(entry);
-                    }
-                }
-            }
-            Viewer::Image(v) => {
-                let path = v.path.clone();
-                match v.show(ui, &palette, zen_zoom) {
-                    ImageAction::None => {}
-                    ImageAction::PrevImage => self.step_sibling_image(-1, ctx),
-                    ImageAction::NextImage => self.step_sibling_image(1, ctx),
-                    ImageAction::ToggleDouble(on) => {
-                        if on {
-                            self.load_next_pair_image(ctx);
-                        }
-                    }
-                    ImageAction::OpenExternal => {
-                        let b = self.backend.clone();
-                        self.spawn(Some(ctx), async move {
-                            let _ = b.open_external(&path).await;
-                        });
-                    }
-                }
-            }
-            Viewer::Comic(v) => {
-                let path = v.path.clone();
-                match v.show(ui, &palette, zen_zoom) {
-                    ComicAction::None => {}
-                    ComicAction::RequestPage(page) => {
-                        let b = self.backend.clone();
-                        let tx = self.tx.clone();
-                        self.spawn(Some(ctx), async move {
-                            let res = b.comic_page(&path, page).await.and_then(|raw| {
-                                let img = decode_color_image(&raw).ok_or_else(|| "Unable to decode page".to_string())?;
-                                Ok((img, raw))
-                            });
-                            let _ = tx.send(Msg::ComicPageLoaded(path, page, res));
-                        });
-                    }
-                    ComicAction::DetectPanels { page, raw } => {
-                        let b = self.backend.clone();
-                        let tx = self.tx.clone();
-                        self.spawn(Some(ctx), async move {
-                            let res = b.detect_comic_panels(raw).await;
-                            let _ = tx.send(Msg::ComicPanelsLoaded(path, page, res));
-                        });
-                    }
-                    ComicAction::ToggleToc => self.show_toc = !self.show_toc,
-                    ComicAction::OpenExternal => {
-                        let b = self.backend.clone();
-                        self.spawn(Some(ctx), async move {
-                            let _ = b.open_external(&path).await;
-                        });
-                    }
-                }
-            }
-            Viewer::Pdf(v) => {
-                let path = v.path.clone();
-                match v.show(ui, &palette, zen_zoom) {
-                    PdfAction::None => {}
-                    PdfAction::RequestPage { page, dpi } => {
-                        let b = self.backend.clone();
-                        let tx = self.tx.clone();
-                        self.spawn(Some(ctx), async move {
-                            let res = b.pdf_page(&path, page, dpi).await.and_then(|raw| {
-                                let img = decode_color_image(&raw)
-                                    .ok_or_else(|| "Unable to decode PDF page".to_string())?;
-                                Ok((img, raw))
-                            });
-                            let _ = tx.send(Msg::PdfPageLoaded(path, page, res));
-                        });
-                    }
-                    PdfAction::DetectPanels { page, raw } => {
-                        let b = self.backend.clone();
-                        let tx = self.tx.clone();
-                        self.spawn(Some(ctx), async move {
-                            let res = b.detect_comic_panels(raw).await;
-                            let _ = tx.send(Msg::PdfPanelsLoaded(path, page, res));
-                        });
-                    }
-                    PdfAction::ToggleToc => self.show_toc = !self.show_toc,
-                    PdfAction::BackToArchive => {
-                        self.back_to_archive();
-                    }
-                    PdfAction::Sibling(delta) => self.step_sibling_pdf(delta, ctx),
-                    PdfAction::OpenExternal => {
-                        // For a PDF inside an archive, open the archive rather than the temp copy
-                        let path = v.origin.as_ref().map(|o| o.viewer.path.clone()).unwrap_or(path);
-                        let b = self.backend.clone();
-                        self.spawn(Some(ctx), async move {
-                            let _ = b.open_external(&path).await;
-                        });
-                    }
-                }
-            }
-            Viewer::Epub(v) => {
-                let path = v.path.clone();
-                match v.show(ui, &palette) {
-                    EpubAction::None => {}
-                    EpubAction::ToggleToc => self.show_toc = !self.show_toc,
-                    EpubAction::OpenExternal => {
-                        let b = self.backend.clone();
-                        self.spawn(Some(ctx), async move {
-                            let _ = b.open_external(&path).await;
-                        });
-                    }
-                }
-            }
-            Viewer::Text(v) => {
-                let path = v.path.clone();
-                match v.show(ui, &palette) {
-                    TextAction::None => {}
-                    TextAction::ToggleToc => self.show_toc = !self.show_toc,
-                    TextAction::OpenExternal => {
-                        let b = self.backend.clone();
-                        self.spawn(Some(ctx), async move {
-                            let _ = b.open_external(&path).await;
-                        });
-                    }
-                }
-            }
-            Viewer::Archive(v) => {
-                let path = v.path.clone();
-                let act = v.show(ui, &palette, &self.thumbs, &mut self.settings.card_size, zen_zoom);
-                self.dispatch_archive_action(path, act, ctx);
-            }
-            Viewer::Media(v) => {
-                let path = v.path.clone();
-                match v.show(ui, &palette, zen_zoom) {
-                    MediaAction::None => {}
-                    MediaAction::ToggleToc => self.show_toc = !self.show_toc,
-                    MediaAction::OpenExternal => {
-                        let b = self.backend.clone();
-                        self.spawn(Some(ctx), async move {
-                            let _ = b.open_external(&path).await;
-                        });
-                    }
-                }
-            }
-            Viewer::Model3d(v) => {
-                let path = v.path.clone();
-                match v.show(ui, &palette) {
-                    ModelAction::None => {}
-                    ModelAction::OpenExternal => {
-                        let b = self.backend.clone();
-                        self.spawn(Some(ctx), async move {
-                            let _ = b.open_external(&path).await;
-                        });
-                    }
-                }
-            }
-            Viewer::Unsupported(entry) => {
-                let path = entry.rel_path.clone();
-                let name = entry.name.clone();
-                let kind_label = entry.kind.label();
-                let mut open_ext = false;
-                ui.centered_and_justified(|ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.heading(&name);
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(format!("No built-in preview for {} files.", kind_label))
-                                .color(palette.text_muted),
-                        );
-                        ui.add_space(10.0);
-                        if ui.button("Open with Default Application").clicked() {
-                            open_ext = true;
-                        }
-                    });
-                });
-                if open_ext {
-                    let b = self.backend.clone();
-                    self.spawn(Some(ctx), async move {
-                        let _ = b.open_external(&path).await;
-                    });
-                }
+        let show_grid = self.second_screen.is_some();
+        egui::CentralPanel::default().frame(central_frame).show(ctx, |ui| {
+            if show_grid {
+                self.show_library(ui, ctx, &palette, &visible_entries);
+            } else {
+                self.show_viewer(ui, ctx, &palette, zen_zoom, &visible_entries);
             }
         });
+        if let Some(position) = self.second_screen {
+            self.show_second_screen(ctx, position, &palette, &visible_entries);
+        }
 
         // Settings modal & file op dialogs
         if self.show_help {
@@ -2295,4 +2423,15 @@ impl eframe::App for FileBrowserApp {
 
         self.show_file_op_dialog(ctx);
     }
+}
+
+/// Where to open the full screen window when there is a monitor other than the main window's.
+fn second_screen_position(ctx: &Context) -> Option<egui::Pos2> {
+    let ppp = ctx.pixels_per_point();
+    let center = ctx.input(|i| i.viewport().outer_rect)?.center();
+    let areas = crate::monitors::all();
+    let area = crate::monitors::other_than(&areas, ((center.x * ppp) as i32, (center.y * ppp) as i32))?;
+    let x = area[0] + (area[2] - area[0]) / 4;
+    let y = area[1] + (area[3] - area[1]) / 4;
+    Some(egui::pos2(x as f32 / ppp, y as f32 / ppp))
 }

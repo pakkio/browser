@@ -7,11 +7,13 @@
 
 mod app;
 mod backend;
+mod monitors;
 mod office;
 mod panels;
 mod theme;
 mod thumbs;
 mod types;
+mod update;
 mod viewers;
 
 const ICON_ICO: &[u8] = include_bytes!("../../installer/filebrowser.ico");
@@ -34,6 +36,8 @@ Shortcuts:
   F                Toggle fullscreen
   + / -            Zoom in / out
   Ctrl+O           Switch root folder
+
+At startup fb installs a newer release from GitHub if there is one (set FB_NO_UPDATE to skip).
 ";
 
 fn load_window_icon() -> Option<egui::IconData> {
@@ -70,6 +74,8 @@ fn main() -> eframe::Result<()> {
         println!("fb {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+
+    update::clean_up();
 
     let initial_folder = args.into_iter().find(|a| !a.starts_with('-'));
 

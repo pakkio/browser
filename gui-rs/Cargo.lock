@@ -1807,7 +1807,7 @@ dependencies = [
 
 [[package]]
 name = "filebrowser-gui"
-version = "3.3.0"
+version = "3.4.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1822,10 +1822,12 @@ dependencies = [
  "image",
  "percent-encoding",
  "regex",
+ "reqwest",
  "rfd",
  "rodio",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tower",
  "zip 2.6.1",

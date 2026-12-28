@@ -2,6 +2,14 @@
 
 A sleek, modern web-based file browser with support for multiple file types including PDFs and comic book archives. Built with Node.js and Express, featuring a stunning glassmorphism UI.
 
+There are three ways to run it:
+
+| | What it is | Needs Node.js |
+|---|---|---|
+| **[Native desktop app](#-native-desktop-app-fbexe)** (`fb.exe`, `gui-rs/`) | Windows program drawn natively (egui); no browser or server port | no |
+| **[Rust server](#rust-server)** (`server-rs/`, [MSI installer](#msi-installer)) | the web app in its own window or in any browser | only for mega.nz |
+| **[Node server](#-quick-start)** (`server.js`) | the web app, for development and other platforms | yes |
+
 ![File Browser Screenshot](https://via.placeholder.com/800x400/667eea/ffffff?text=Modern+File+Browser)
 
 ## ✨ Features
@@ -40,11 +48,61 @@ A sleek, modern web-based file browser with support for multiple file types incl
 - **Responsive Layout** - Works on desktop and mobile
 - **Custom Scrollbars** - Themed scrolling experience
 
+## 🖥️ Native desktop app (fb.exe)
+
+For Windows 10/11, 64-bit.
+
+### Install
+
+1. **Install the required software.** Open PowerShell and run:
+   ```powershell
+   winget install Microsoft.VCRedist.2015+.x64          # required: fb.exe does not start without it
+   winget install Gyan.FFmpeg                           # video and audio
+   winget install oschwartz10612.Poppler                # PDF
+   ```
+2. **Download `fb.exe`** from the [latest release](https://github.com/pakkio/browser/releases/latest).
+3. **Put it in a folder you can write to**, for example `D:\Tools\FileBrowser` (not `C:\Program Files`), so it can update itself.
+4. **Open a new terminal** (so the new `PATH` is seen) and run it:
+   ```powershell
+   D:\Tools\FileBrowser\fb.exe "D:\My Files"
+   ```
+   Or double-click it: it opens `Z:\` if present, else the current folder. `Ctrl+O` switches folder, `?` lists the keys.
+
+Windows may warn that the program is from an unknown publisher (it is not code-signed): choose **More info → Run anyway**.
+
+### Required software
+
+| Software | Required? | Needed for | Without it |
+|---|---|---|---|
+| Microsoft Visual C++ Redistributable 2015-2022 (x64) | **yes** | running `fb.exe` | it does not start (`VCRUNTIME140.dll` not found) |
+| FFmpeg (`ffmpeg`, `ffprobe` on `PATH`) | for media | video and audio playback, video thumbnails | no playback or video thumbnails |
+| Poppler (`pdftoppm`, `pdfinfo`, `pdftotext` on `PATH`) | for PDF | PDF pages, text for AI summaries | PDF pages only if Ghostscript is installed |
+| Ghostscript (`gs` or `gswin64c` on `PATH`) | optional | fallback when Poppler cannot render a PDF | those PDFs do not render |
+
+Comics, ZIP and RAR archives, EPUB, Office files, images and 3D models need nothing extra. `fb.exe` does not download any of this software itself. Ghostscript is not on winget: see [Quick install](#quick-install-powershell).
+
+### Updates
+
+At startup `fb.exe` looks for a newer release on GitHub. If there is one, it downloads it, checks its SHA-256 and replaces itself; click **Restart to use vX.Y.Z** in the status bar (or just start it again later). No newer release, or no network: nothing happens.
+
+- Versions before 3.4.0 cannot update themselves: download the new `fb.exe` once by hand.
+- To turn updates off, set the environment variable `FB_NO_UPDATE=1`.
+
+### Build from source
+
+1. Install the [Rust](https://rustup.rs) toolchain (stable) and the Visual Studio **C++ Build Tools** (the RAR library is C++).
+2. Build and test:
+   ```powershell
+   cd gui-rs
+   cargo build --release    # result: gui-rs\target\release\fb.exe
+   cargo test --release
+   ```
+
 ## 🚀 Quick Start
 
 ### Prerequisites
-- Node.js 18+
-- The external programs below. The server starts without them, but each one a feature needs must be on the `PATH` of the machine running Node.
+- Node.js 18+ (Node server only)
+- The external programs below. The server starts without them, but each one a feature needs must be on the `PATH` of the machine running it.
 
 | Program | Needed for | Package (Debian/Ubuntu) |
 |---|---|---|
@@ -121,6 +179,10 @@ its log is `%LOCALAPPDATA%\FileBrowser\app.log`.
 for a terminal) and `filebrowser-app` (the same server inside its own window, Windows). They are
 what the MSI ships; `server.js` remains for development and for platforms without a build.
 
+Building it needs the [Rust](https://rustup.rs) toolchain (stable) and a C++ compiler for the RAR
+library (Visual Studio C++ Build Tools on Windows, `build-essential` on Debian/Ubuntu). Node.js is
+needed only for the `npm run` shortcuts, the parity tests and mega.nz.
+
 ```bash
 npm run build:rust            # cargo build --release in server-rs
 npm run start:rust -- /mnt/z  # serve a folder (default: the current one)
@@ -138,6 +200,7 @@ Run these once. `D:\Tools` is only an example install folder; drop `--location` 
 ```powershell
 New-Item -ItemType Directory -Force D:\Tools | Out-Null
 
+winget install Rustlang.Rustup                                        # only to build the Rust programs
 winget install Gyan.FFmpeg                                            # ffmpeg, ffprobe
 winget install oschwartz10612.Poppler --location D:\Tools\Poppler    # pdfinfo, pdftoppm
 winget install Casey.Just                                             # optional: just run
@@ -317,6 +380,11 @@ Current coverage: **69% server coverage** with 22+ comprehensive tests
 
 ```
 browser/
+├── gui-rs/                         # Native desktop app (fb.exe)
+├── server-rs/                      # Rust server, also the library behind fb.exe
+├── mega-sidecar/                   # Node helper for mega.nz
+├── installer/                      # Windows MSI
+├── lib/, routes/                   # Node server modules
 ├── public/                         # Frontend assets
 │   ├── index.html                 # Main HTML file
 │   ├── script.js                  # Client-side JavaScript
