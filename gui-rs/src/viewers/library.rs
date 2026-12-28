@@ -17,6 +17,9 @@ pub enum LibraryAction {
     OpenFile(FileEntry),
     OpenExternal(String),
     SelectFile(FileEntry),
+    StartRename(FileEntry),
+    StartMove(FileEntry),
+    RequestDelete(FileEntry),
 }
 
 /// Texture region that fills `dst` like `object-fit: cover`, without distortion.
@@ -445,6 +448,20 @@ pub fn show_library_grid(
                                 }
                                 if ui.button("Inspect Details").clicked() {
                                     action = LibraryAction::SelectFile((*entry).clone());
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui.button("Rename... (F2)").clicked() {
+                                    action = LibraryAction::StartRename((*entry).clone());
+                                    ui.close_menu();
+                                }
+                                if ui.button("Move...").clicked() {
+                                    action = LibraryAction::StartMove((*entry).clone());
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui.button(RichText::new("Delete (Del)").color(palette.danger)).clicked() {
+                                    action = LibraryAction::RequestDelete((*entry).clone());
                                     ui.close_menu();
                                 }
                             });

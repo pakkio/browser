@@ -1,6 +1,6 @@
 [package]
 name = "filebrowser-gui"
-version = "3.4.0"
+version = "3.5.0"
 edition = "2021"
 description = "Native Rust desktop GUI for File Browser (egui + fbcore)"
 license = "ISC"

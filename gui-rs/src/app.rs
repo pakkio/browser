@@ -906,8 +906,10 @@ impl FileBrowserApp {
                 Msg::FileOpDone(Ok(info)) => {
                     self.status_msg = info.clone();
                     self.log("INFO", info);
+                    // A renamed or moved folder leaves stale listings below it
                     let dir = self.current_dir.clone();
-                    self.dir_cache.remove(&dir);
+                    self.dir_cache.clear();
+                    self.load_annotations();
                     self.navigate_dir_opts(dir, Some(ctx), true);
                 }
                 Msg::FileOpDone(Err(e)) => {
@@ -1255,6 +1257,13 @@ impl FileBrowserApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &Context) {
+        // A rename, move or delete dialog takes the keyboard
+        if self.dialog.is_some() {
+            if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                self.dialog = None;
+            }
+            return;
+        }
         if ctx.wants_keyboard_input() {
             return;
         }
@@ -1269,6 +1278,18 @@ impl FileBrowserApp {
         let mut page_prev = false;
         let mut pdf_step = 0isize;
         let mut leave_pdf = false;
+
+        if !self.settings.open {
+            let (rename, delete) = ctx.input(|i| (i.key_pressed(Key::F2), i.key_pressed(Key::Delete)));
+            if let Some(entry) = self.selected_file.clone().filter(|_| rename || delete) {
+                if rename {
+                    self.start_rename(entry);
+                } else {
+                    self.dialog = Some(FileDialogOp::Delete { entry });
+                }
+                return;
+            }
+        }
 
         let mut toggle_media_pause = false;
         let mut archive_pending: Option<(String, ArchiveAction)> = None;
@@ -1731,7 +1752,30 @@ impl FileBrowserApp {
                         self.inspector.sync_for_file(&entry.rel_path, ann.as_ref());
                         self.selected_file = Some(entry);
                     }
+                    LibraryAction::StartRename(entry) => self.start_rename(entry),
+                    LibraryAction::StartMove(entry) => self.start_move(entry),
+                    LibraryAction::RequestDelete(entry) => self.dialog = Some(FileDialogOp::Delete { entry }),
                 }
+    }
+
+    fn start_rename(&mut self, entry: FileEntry) {
+        let new_name = entry.name.clone();
+        self.dialog = Some(FileDialogOp::Rename { entry, new_name });
+    }
+
+    fn start_move(&mut self, entry: FileEntry) {
+        let target_dir = self.current_dir.clone();
+        self.dialog = Some(FileDialogOp::Move { entry, target_dir });
+    }
+
+    /// Closes the viewer before its file (or a folder holding it) is renamed, moved or deleted,
+    /// so that nothing keeps it open.
+    fn release_file(&mut self, path: &str) {
+        let inside = format!("{}/", path);
+        if self.selected_file.as_ref().is_some_and(|f| f.rel_path == path || f.rel_path.starts_with(&inside)) {
+            self.selected_file = None;
+            self.viewer = Viewer::Library;
+        }
     }
 
     fn show_viewer(
@@ -1963,6 +2007,9 @@ impl FileBrowserApp {
                     .show(ctx, |ui| {
                         ui.label(format!("Rename \"{}\" to:", entry.name));
                         let resp = ui.text_edit_singleline(new_name);
+                        if ui.memory(|m| m.focused().is_none()) {
+                            resp.request_focus();
+                        }
                         if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                             submit = true;
                         }
@@ -2001,7 +2048,8 @@ impl FileBrowserApp {
                     .collapsible(false)
                     .resizable(false)
                     .show(ctx, |ui| {
-                        ui.label(format!("Permanently delete \"{}\"?", entry.name));
+                        let what = if entry.is_dir { "folder and everything in it: " } else { "" };
+                        ui.label(format!("Permanently delete {}\"{}\"?", what, entry.name));
                         ui.horizontal(|ui| {
                             if ui
                                 .button(RichText::new("Delete").color(self.theme.palette().danger))
@@ -2018,6 +2066,10 @@ impl FileBrowserApp {
         }
 
         if submit {
+            let (FileDialogOp::Rename { entry, .. }
+            | FileDialogOp::Move { entry, .. }
+            | FileDialogOp::Delete { entry }) = &op;
+            self.release_file(&entry.rel_path);
             let b = self.backend.clone();
             let tx = self.tx.clone();
             match op {
@@ -2221,14 +2273,8 @@ impl eframe::App for FileBrowserApp {
                             self.pending_open_path = Some(fp.clone());
                             self.navigate_dir(dir.to_string(), Some(ctx));
                         }
-                        SidebarAction::StartRename(entry) => {
-                            let new_name = entry.name.clone();
-                            self.dialog = Some(FileDialogOp::Rename { entry, new_name });
-                        }
-                        SidebarAction::StartMove(entry) => {
-                            let target_dir = self.current_dir.clone();
-                            self.dialog = Some(FileDialogOp::Move { entry, target_dir });
-                        }
+                        SidebarAction::StartRename(entry) => self.start_rename(entry),
+                        SidebarAction::StartMove(entry) => self.start_move(entry),
                         SidebarAction::RequestDelete(entry) => {
                             self.dialog = Some(FileDialogOp::Delete { entry });
                         }

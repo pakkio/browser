@@ -77,6 +77,7 @@ const EVERYWHERE: Rows = &[
     ("T", "Table of contents"),
     ("L / R", "Explorer / inspector panel"),
     ("Ctrl+O", "Open folder"),
+    ("F2 / Del", "Rename / delete the selected file or folder (also on right-click)"),
     ("Esc", "Close this, or go back"),
     ("?", "Show / hide this help"),
 ];
